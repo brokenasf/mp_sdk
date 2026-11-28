@@ -4,6 +4,10 @@ add_executable(mp_headless headless_client/main.cpp)
 mp_configure(mp_headless)
 target_link_libraries(mp_headless PRIVATE mp::client Threads::Threads)
 
+add_executable(mp_sandbox_server sandbox/server.cpp)
+mp_configure(mp_sandbox_server)
+target_link_libraries(mp_sandbox_server PRIVATE mp::server Threads::Threads)
+
 add_executable(mp_custom_dedicated custom_packet/dedicated.cpp)
 mp_configure(mp_custom_dedicated)
 target_link_libraries(mp_custom_dedicated PRIVATE mp_dedicated_console)

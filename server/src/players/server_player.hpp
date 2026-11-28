@@ -16,12 +16,12 @@ struct ServerPlayer {
     PeerId peer;
     ServerClock::time_point deadline;
     PlayerInfo info;
-    std::optional<PlayerState> state;
+    EntityId entity{};
     std::optional<wire::Movement> pending;
     std::optional<std::uint32_t> last_sequence;
     ServerClock::time_point state_at{};
     ServerClock::time_point next_chat{};
-    std::vector<PlayerId> visible;
+    std::vector<std::pair<EntityId, std::uint32_t>> visible; // ID and the observed world generation.
     RateLimit receive_limit{96, 64};
     RateLimit movement_limit{tick_hz, 8};
     unsigned invalid_packets{};

@@ -3,6 +3,9 @@
 #include <mp/shared/types/limits.hpp>
 
 #include "protocol/custom.hpp"
+#include "protocol/message_codec.hpp"
+#include "protocol/messages/welcome.hpp"
+#include "protocol/validation.hpp"
 
 #include <cmath>
 #include <utility>
@@ -43,11 +46,13 @@ bool ServerSession::start()
         !session.transport.listen(config.bind, config.port, config.capacity + handshake_slots)) return false;
     session.peers.reserve(config.capacity + handshake_slots);
     session.players.reserve(config.capacity);
-    session.candidates.reserve(config.capacity);
-    session.nearest.reserve(max_visible_players);
-    session.changes.removed.reserve(max_visible_players);
+    session.player_candidates.reserve(config.capacity);
+    session.object_candidates.reserve(max_objects);
+    session.nearest_ids.reserve(max_visible_entities);
+    session.nearest.reserve(max_visible_entities);
+    session.changes.removed.reserve(max_visible_entities);
     session.changes.added.reserve(wire::spawns_per_packet);
-    session.snapshot.players.reserve(wire::samples_per_packet);
+    session.snapshot.entities.reserve(wire::samples_per_packet);
     session.metrics = {};
     session.sequence = 0;
     session.next_tick = session.next_visibility = session.next_snapshot = ServerClock::now();
@@ -111,6 +116,7 @@ void ServerSession::stop()
     session.transport.close();
     for (const auto& entry : session.peers) session.retire(entry.second);
     session.peers.clear();
+    session.entities.clear();
     session.chat_times.clear();
     session.metrics.max_peer_queue_bytes = 0;
 }
@@ -122,6 +128,78 @@ bool ServerSession::send_packet(PlayerId id, std::uint16_t kind, const std::any&
     auto* player = session.find(id);
     return player && session.send(*player, wire::Channel::control,
         wire::pack_custom(session.packets, Direction::server_to_client, kind, value));
+}
+
+EntityId ServerSession::create_object(WorldId world, const EntityState& state, PlayerId owner)
+{
+    auto& session = *impl_;
+    if (!session.running || session.entities.entries().size() - session.players.size() >= max_objects ||
+        !wire::valid_state(state, session.config.position_limit)) return 0;
+    if (owner) {
+        const auto* player = session.find(owner);
+        if (!player || session.entities.find(player->entity)->world != world) return 0;
+    }
+    return session.entities.create(world, EntityKind::object, state, owner);
+}
+
+std::optional<Entity> ServerSession::entity(EntityId id) const
+{
+    const auto* entry = std::as_const(*impl_).entities.find(id);
+    if (!entry) return std::nullopt;
+    return impl_->describe(id, *entry);
+}
+
+EntityId ServerSession::player_entity(PlayerId id) const
+{
+    const auto* player = std::as_const(*impl_).find(id);
+    return player ? player->entity : 0;
+}
+
+bool ServerSession::update_object(EntityId id, const EntityState& state)
+{
+    auto& session = *impl_;
+    auto* entry = session.entities.find(id);
+    if (!session.running || !entry || entry->kind != EntityKind::object ||
+        !wire::valid_state(state, session.config.position_limit)) return false;
+    entry->state = state;
+    return true;
+}
+
+bool ServerSession::destroy_object(EntityId id)
+{
+    auto& session = *impl_;
+    const auto* entry = session.entities.find(id);
+    if (!session.running || !entry || entry->kind != EntityKind::object) return false;
+    session.entities.erase(id);
+    return true;
+}
+
+bool ServerSession::set_player_world(PlayerId id, WorldId world, const EntityState& spawn)
+{
+    auto& session = *impl_;
+    auto* player = session.find(id);
+    if (!session.running || !player || !wire::valid_state(spawn, session.config.position_limit)) return false;
+    auto& entry = *session.entities.find(player->entity);
+    if (entry.world == world) return false;
+
+    auto moved = session.describe(player->entity, entry);
+    moved.world = world;
+    moved.state = spawn;
+    const auto generation = entry.world_generation + 1;
+    if (!session.send(*player, wire::Channel::control, wire::pack(wire::WorldChanged{generation, moved}))) {
+        session.close(*player, Error::transport, false);
+        return false;
+    }
+
+    session.entities.erase_owned(id, player->entity);
+    entry.world = world;
+    entry.state = spawn;
+    entry.world_generation = generation;
+    player->visible.clear();
+    player->pending.reset();
+    player->last_sequence.reset();
+    player->state_at = ServerClock::now();
+    return true;
 }
 
 std::uint16_t ServerSession::port() const noexcept { return impl_->transport.port(); }

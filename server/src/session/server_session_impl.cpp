@@ -63,6 +63,7 @@ void ServerSession::Impl::track_udp()
 void ServerSession::Impl::retire(const ServerPlayer& player)
 {
     if (!players.erase(player.info.id)) return;
+    entities.erase_owned(player.info.id);
     metrics.active_players = players.size();
     if (callbacks.disconnected) callbacks.disconnected(player.info);
 }
@@ -121,13 +122,21 @@ void ServerSession::Impl::join(ServerPlayer& player, PacketReader& reader)
 
     while (!next_player || players.count(next_player)) ++next_player;
     const auto id = next_player++;
-    if (!send(player, wire::Channel::control, wire::pack(wire::Welcome{{id, config.capacity}}))) {
+    Entity entity{0, 0, EntityKind::player, {}, {id, std::move(message.nickname)}};
+    entity.id = entities.create(entity.world, entity.kind, entity.state, id);
+    if (!entity.id) {
+        close(player, Error::server_full, true);
+        return;
+    }
+    if (!send(player, wire::Channel::control, wire::pack(wire::Welcome{{id, config.capacity}, {0, entity}}))) {
+        entities.erase(entity.id);
         close(player, Error::transport, false);
         return;
     }
 
-    player.info = {id, std::move(message.nickname)};
-    player.visible.reserve(max_visible_players);
+    player.info = std::move(entity.player);
+    player.entity = entity.id;
+    player.visible.reserve(max_visible_entities);
     players.emplace(id, player.peer);
     metrics.active_players = players.size();
     if (callbacks.connected) callbacks.connected(player.info);
@@ -140,6 +149,7 @@ void ServerSession::Impl::movement(ServerPlayer& player, PacketReader& reader, S
         invalid(player);
         return;
     }
+    if (message.world_generation != entities.find(player.entity)->world_generation) return;
     if (player.last_sequence && !wire::newer(message.sequence, *player.last_sequence)) return;
     if (!player.movement_limit.take(now)) {
         ++metrics.rejections[index(Error::rate_limited)];
@@ -224,16 +234,23 @@ void ServerSession::Impl::simulate(ServerClock::time_point now)
         if (player.closing) continue;
         if (!player.info.id && now >= player.deadline) close(player, Error::timeout, true);
         if (!player.pending) continue;
-        const auto elapsed = player.state ? std::chrono::duration_cast<std::chrono::milliseconds>(now - player.state_at)
-                                          : std::chrono::milliseconds{};
-        const auto& proposed = player.pending->state;
-        if (rules->allow_movement(player.info, player.state ? &*player.state : nullptr, proposed, elapsed)) {
-            player.state = proposed;
-            player.state_at = now;
-        } else {
-            ++metrics.rejections[index(Error::denied)];
-        }
+        const auto movement = *player.pending;
         player.pending.reset();
+        const auto* entry_state = entities.find(player.entity);
+        if (!entry_state) continue;
+        const auto has_previous = player.state_at != ServerClock::time_point{};
+        const auto elapsed = has_previous
+            ? std::chrono::duration_cast<std::chrono::milliseconds>(now - player.state_at)
+            : std::chrono::milliseconds{};
+        const auto previous = entry_state->state;
+        if (!rules->allow_entity_movement(player.info, has_previous ? &previous : nullptr,
+                                          movement.state, elapsed)) {
+            ++metrics.rejections[index(Error::denied)];
+        } else if (auto* entity = entities.find(player.entity);
+                   entity && movement.world_generation == entity->world_generation) {
+            entity->state = movement.state;
+            player.state_at = now;
+        }
     }
     constexpr auto visibility_period = std::chrono::milliseconds(1000 / visibility_hz);
     constexpr auto snapshot_period = std::chrono::milliseconds(1000 / snapshot_hz);
@@ -258,8 +275,19 @@ void ServerSession::Impl::simulate(ServerClock::time_point now)
 
 ServerPlayer* ServerSession::Impl::find(PlayerId id)
 {
+    return const_cast<ServerPlayer*>(std::as_const(*this).find(id));
+}
+
+const ServerPlayer* ServerSession::Impl::find(PlayerId id) const
+{
     const auto found = players.find(id);
     return found == players.end() ? nullptr : &peers.at(found->second);
+}
+
+Entity ServerSession::Impl::describe(EntityId id, const EntityRegistry::Entry& entry) const
+{
+    return {id, entry.world, entry.kind, entry.state,
+            entry.kind == EntityKind::player ? find(entry.owner)->info : PlayerInfo{}};
 }
 
 }

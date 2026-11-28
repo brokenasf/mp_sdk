@@ -1,7 +1,6 @@
 #pragma once
 
-#include <mp/shared/types/player_id.hpp>
-#include <mp/shared/types/player_state.hpp>
+#include <mp/shared/types/entity.hpp>
 
 #include <optional>
 
@@ -9,7 +8,10 @@ namespace mp {
 
 struct LocalPlayer {
     PlayerId id{};
-    std::optional<PlayerState> pending_state;
+    EntityId entity{};
+    WorldId world{};
+    std::uint32_t world_generation{};
+    std::optional<EntityState> pending_state;
     std::uint32_t sequence{};
 };
 

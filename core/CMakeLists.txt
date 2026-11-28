@@ -21,7 +21,7 @@ add_library(mp_shared STATIC
     src/protocol/utf8.cpp
     src/protocol/validation.cpp
     src/streaming/visibility_query.cpp
-    src/synchronization/player_interpolation.cpp)
+    src/synchronization/entity_interpolation.cpp)
 add_library(mp::shared ALIAS mp_shared)
 mp_configure(mp_shared)
 target_include_directories(mp_shared

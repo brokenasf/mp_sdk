@@ -1,6 +1,7 @@
 #pragma once
 
 #include <mp/client/client_callbacks.hpp>
+#include <mp/client/entity_callbacks.hpp>
 #include <mp/shared/protocol/packet_registry.hpp>
 
 #include <memory>
@@ -10,6 +11,7 @@ namespace mp {
 class ClientSession {
 public:
     explicit ClientSession(ClientCallbacks callbacks = {}, PacketRegistry packets = {});
+    ClientSession(ClientCallbacks callbacks, PacketRegistry packets, EntityCallbacks entities);
     ~ClientSession();
 
     // Use one owner thread. All callbacks are synchronous on that thread.
@@ -17,9 +19,12 @@ public:
     void disconnect();
     void tick();
     bool send_state(const PlayerState& state);
+    bool send_local_state(const EntityState& state);
     bool send_chat(std::string_view text);
     bool send_packet(std::uint16_t id, const std::any& value);
     PlayerId player() const noexcept;
+    EntityId local_entity() const noexcept;
+    WorldId world() const noexcept;
 
 private:
     struct Impl;

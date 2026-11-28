@@ -1,31 +1,40 @@
-#include "player_interpolation.hpp"
+#include "entity_interpolation.hpp"
 
 #include <mp/shared/types/limits.hpp>
 
 #include "protocol/validation.hpp"
 #include <cmath>
+#include <numeric>
 
 namespace mp {
 namespace {
 
-constexpr float turn = 6.28318530f;
-
-PlayerState interpolate(const PlayerState& a, const PlayerState& b, float amount)
+float lerp(float a, float b, float amount)
 {
-    PlayerState result;
+    return static_cast<float>(a + (static_cast<double>(b) - a) * amount);
+}
+
+EntityState interpolate(const EntityState& a, const EntityState& b, float amount)
+{
+    EntityState result;
     for (std::size_t axis = 0; axis < result.position.size(); ++axis) {
-        const auto lhs = static_cast<double>(a.position[axis]);
-        const auto rhs = static_cast<double>(b.position[axis]);
-        result.position[axis] = static_cast<float>(lhs + (rhs - lhs) * amount);
+        result.position[axis] = lerp(a.position[axis], b.position[axis], amount);
+        result.velocity[axis] = lerp(a.velocity[axis], b.velocity[axis], amount);
     }
-    const auto offset = std::remainder(b.yaw - a.yaw, turn);
-    result.yaw = std::remainder(a.yaw + offset * amount, turn);
+    const auto dot = std::inner_product(a.rotation.begin(), a.rotation.end(), b.rotation.begin(), 0.0f);
+    for (std::size_t axis = 0; axis < result.rotation.size(); ++axis) {
+        result.rotation[axis] = lerp(a.rotation[axis], dot < 0 ? -b.rotation[axis] : b.rotation[axis], amount);
+    }
+    const auto length = std::sqrt(std::inner_product(result.rotation.begin(), result.rotation.end(),
+                                                     result.rotation.begin(), 0.0f));
+    for (auto& axis : result.rotation) axis /= length;
+    result.animation = a.animation;
     return result;
 }
 
 }
 
-void PlayerInterpolation::push(std::uint32_t tick, const PlayerState& state, Clock::time_point now)
+void EntityInterpolation::push(std::uint32_t tick, const EntityState& state, Clock::time_point now)
 {
     if (samples_.empty()) {
         if (tick != visible_since_ && !wire::newer(tick, visible_since_)) return;
@@ -50,7 +59,7 @@ void PlayerInterpolation::push(std::uint32_t tick, const PlayerState& state, Clo
     }
 }
 
-std::optional<PlayerState> PlayerInterpolation::sample(Clock::time_point now)
+std::optional<EntityState> EntityInterpolation::sample(Clock::time_point now)
 {
     if (samples_.empty()) return std::nullopt;
     const auto target = static_cast<double>(anchor_tick_) + tick_hz *

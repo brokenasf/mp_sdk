@@ -11,7 +11,7 @@
 #include "protocol/messages/visibility.hpp"
 #include "protocol/messages/welcome.hpp"
 #include "protocol/validation.hpp"
-#include "synchronization/player_interpolation.hpp"
+#include "synchronization/entity_interpolation.hpp"
 #include "streaming/visibility_query.hpp"
 
 #include <algorithm>
@@ -44,29 +44,53 @@ void roundtrip(const T& value)
 void protocol()
 {
     using namespace mp::wire;
-    const mp::PlayerState state{{10, -4, 0.5f}, 0.25f};
+    auto state = from_player_state({{10, -4, 0.5f}, 0.25f});
+    state.velocity = {1, 2, 3};
+    state.animation = 9;
+    const mp::Entity local{9, 0, mp::EntityKind::player, state, {2, "local"}};
+    const mp::Entity object{10, 0, mp::EntityKind::object, state, {}};
     roundtrip(Hello{mp::protocol_version, u8"Игрок"});
-    roundtrip(Welcome{{2, 1000}});
+    roundtrip(Welcome{{2, 1000}, {0, local}});
+    roundtrip(WorldChanged{1, local});
     roundtrip(Rejection{mp::Error::server_full});
-    roundtrip(Movement{23, state});
+    roundtrip(Movement{23, 1, state});
     roundtrip(ChatRequest{u8"Привет"});
-    roundtrip(Chat{{{31, "player"}, "hello"}});
-    roundtrip(Visibility{90, {7, 8}, {{9, "a"}, {10, "b"}}});
-    roundtrip(Snapshot{94, {{10, state}, {9, state}}});
+    const mp::ChatMessage chat{{31, "player"}, "hello"};
+    roundtrip(Chat{chat});
+    roundtrip(Visibility{90, {7, 8}, {local, object}});
+    roundtrip(Snapshot{94, 1, {{10, state}, {9, state}}});
 
-    Snapshot full{10, std::vector<Sample>(samples_per_packet, {1, state})};
+    Snapshot full{10, 1, std::vector<Sample>(samples_per_packet, {1, state})};
     CHECK(pack(full).bytes().size() <= mp::max_packet_bytes);
-    full.players.push_back({1, state});
+    full.entities.push_back({1, state});
     CHECK(pack(full).bytes().empty());
 
-    auto bytes = pack(Movement{1, state}).bytes();
+    auto bytes = pack(Movement{1, 0, state}).bytes();
     const std::vector<std::uint8_t> nan{0, 0, 0xc0, 0x7f};
-    std::copy(nan.begin(), nan.end(), bytes.begin() + 6);
+    std::copy(nan.begin(), nan.end(), bytes.begin() + 10);
     mp::PacketReader invalid_float(bytes.data() + 2, bytes.size() - 2);
     Movement decoded;
     CHECK(!unpack(invalid_float, decoded));
-    CHECK(!valid_state({{0, 0, 0}, std::numeric_limits<float>::quiet_NaN()}, 100));
-    CHECK(!valid_state({{10, 0, 0}, 0}, 9));
+    CHECK(!valid_state(mp::PlayerState{{0, 0, 0}, std::numeric_limits<float>::quiet_NaN()}, 100));
+    CHECK(!valid_state(mp::PlayerState{{10, 0, 0}, 0}, 9));
+    auto invalid = state;
+    invalid.rotation = {};
+    CHECK(!valid_state(invalid, 100));
+    CHECK(pack(Movement{1, 0, invalid}).bytes().empty());
+    invalid = state;
+    invalid.velocity[0] = std::numeric_limits<float>::infinity();
+    CHECK(!valid_state(invalid, 100));
+    auto invalid_kind = pack(Visibility{90, {}, {object}}).bytes();
+    invalid_kind[visibility_header_bytes + sizeof(mp::EntityId) + sizeof(mp::WorldId)] = 255;
+    mp::PacketReader entity_reader(invalid_kind.data() + 2, invalid_kind.size() - 2);
+    Visibility visibility;
+    CHECK(!unpack(entity_reader, visibility));
+    auto max_player = local;
+    max_player.player.nickname.assign(mp::max_nickname_bytes, 'x');
+    Visibility many{90, {}, std::vector<mp::Entity>(spawns_per_packet, max_player)};
+    CHECK(pack(many).valid() && !pack(many).bytes().empty());
+    many.added.push_back(max_player);
+    CHECK(pack(many).bytes().empty());
 
     for (const auto* invalid : {"\xc0\x80", "\xed\xa0\x80", "\xf4\x90\x80\x80", "\x80", "\xe2\x82"}) {
         mp::PacketWriter rejected;
@@ -112,28 +136,32 @@ void extensions()
 void replication()
 {
     using namespace std::chrono_literals;
-    mp::PlayerInterpolation history(100);
-    const auto now = mp::PlayerInterpolation::Clock::now();
-    history.push(98, {{99, 0, 0}, 0}, now);
+    mp::EntityInterpolation history(100);
+    const auto now = mp::EntityInterpolation::Clock::now();
+    history.push(98, mp::wire::from_player_state({{99, 0, 0}, 0}), now);
     CHECK(!history.sample(now));
-    history.push(100, {{0, 0, 0}, 3.10f}, now);
-    history.push(104, {{4, 0, 0}, -3.10f}, now + 200ms); // Snapshot 102 never arrived.
-    history.push(102, {{99, 0, 0}, 0}, now + 210ms);
+    history.push(100, mp::wire::from_player_state({{0, 0, 0}, 3.10f}), now);
+    auto moving = mp::wire::from_player_state({{4, 0, 0}, -3.10f});
+    moving.animation = 1;
+    moving.velocity[0] = 4;
+    history.push(104, moving, now + 200ms); // Snapshot 102 never arrived.
+    history.push(102, mp::wire::from_player_state({{99, 0, 0}, 0}), now + 210ms);
     const auto middle = history.sample(now + 250ms);
     CHECK(middle && middle->position[0] > 1.99f && middle->position[0] < 2.01f);
-    CHECK(std::abs(middle->yaw) > 3.12f);
+    CHECK(std::abs(mp::wire::to_player_state(*middle).yaw) > 3.12f);
+    CHECK(middle->velocity[0] > 1.99f && middle->velocity[0] < 2.01f && middle->animation == 0);
     const auto held = history.sample(now + 1s);
-    CHECK(held && held->position[0] == 4);
+    CHECK(held && held->position[0] == 4 && held->animation == 1);
 
     mp::VisibilityQuery query;
-    std::vector<std::pair<mp::PlayerId, mp::PlayerState>> candidates;
+    mp::VisibilityQuery::Candidates candidates;
     for (mp::PlayerId id = 67; id > 0; --id) candidates.push_back({id, {}});
     std::vector<mp::PlayerId> selected;
-    query.nearest(1, {}, candidates, selected);
+    query.nearest(1, {}, candidates, mp::max_visible_players, selected);
     CHECK(selected.size() == mp::max_visible_players && selected.front() == 2 && selected.back() == 65);
-    const mp::PlayerState moved{{10, 0, 0}, 0};
+    const mp::VisibilityQuery::Position moved{10, 0, 0};
     candidates.front().second = moved;
-    query.nearest(1, moved, candidates, selected);
+    query.nearest(1, moved, candidates, mp::max_visible_players, selected);
     CHECK(selected.size() == mp::max_visible_players && selected.back() == 67);
 }
 

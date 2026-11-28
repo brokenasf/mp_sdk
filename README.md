@@ -4,6 +4,8 @@
 
 - [Подключение DLL, хуков, оверлея и сетевых сессий](docs/windows-integration.md)
 - [Правила разработки](RULES.md)
+- [Дорожная карта SDK](docs/ROADMAP.md)
+- [C++ SDK игрового мира и Sandbox](docs/world-sdk.md)
 - [Проверочный EXE](sdk/examples/windows_smoke.cpp)
 - [Отдельная сборка лаунчера](launcher/docs/build.md)
 

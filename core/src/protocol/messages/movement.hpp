@@ -2,7 +2,7 @@
 
 #include "protocol/packet_kind.hpp"
 
-#include <mp/shared/types/player_state.hpp>
+#include <mp/shared/types/entity.hpp>
 #include <cstdint>
 
 namespace mp {
@@ -15,7 +15,8 @@ namespace mp::wire {
 struct Movement {
     static constexpr auto kind = Kind::movement;
     std::uint32_t sequence{};
-    PlayerState state;
+    std::uint32_t world_generation{};
+    EntityState state;
 };
 
 bool encode(PacketWriter& writer, const Movement& value);

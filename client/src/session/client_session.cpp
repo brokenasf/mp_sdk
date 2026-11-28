@@ -22,7 +22,10 @@ constexpr auto handshake_timeout = std::chrono::seconds(5);
 }
 
 ClientSession::ClientSession(ClientCallbacks callbacks, PacketRegistry packets)
-    : impl_(std::make_unique<Impl>(std::move(callbacks), std::move(packets))) {}
+    : ClientSession(std::move(callbacks), std::move(packets), {}) {}
+
+ClientSession::ClientSession(ClientCallbacks callbacks, PacketRegistry packets, EntityCallbacks entities)
+    : impl_(std::make_unique<Impl>(std::move(callbacks), std::move(packets), std::move(entities))) {}
 
 ClientSession::~ClientSession() = default;
 
@@ -112,15 +115,19 @@ void ClientSession::tick()
         if (local.pending_state && now >= session.next_state) {
             session.next_state = now + tick_period;
             if (!session.send(wire::Channel::state,
-                              wire::pack(wire::Movement{++local.sequence, *local.pending_state}))) {
+                              wire::pack(wire::Movement{++local.sequence, local.world_generation, *local.pending_state}))) {
                 session.report(Error::transport);
             }
             local.pending_state.reset();
         }
-        if (session.callbacks.remote_state) {
-            for (auto& player : session.remote) {
-                const auto state = player.second.history.sample(now);
-                if (state) session.callbacks.remote_state(player.first, *state);
+        if (session.entities.updated || session.callbacks.remote_state) {
+            for (auto& entity : session.remote) {
+                const auto state = entity.second.history.sample(now);
+                if (!state) continue;
+                if (session.entities.updated) session.entities.updated(entity.first, *state);
+                if (session.callbacks.remote_state && entity.second.player) {
+                    session.callbacks.remote_state(entity.second.player, wire::to_player_state(*state));
+                }
             }
         }
     } else if (session.phase != Impl::Phase::active && now >= session.deadline) {
@@ -131,6 +138,12 @@ void ClientSession::tick()
 }
 
 bool ClientSession::send_state(const PlayerState& state)
+{
+    return wire::valid_state(state, std::numeric_limits<float>::max()) &&
+           send_local_state(wire::from_player_state(state));
+}
+
+bool ClientSession::send_local_state(const EntityState& state)
 {
     if (impl_->phase != Impl::Phase::active ||
         !wire::valid_state(state, std::numeric_limits<float>::max())) return false;
@@ -151,5 +164,7 @@ bool ClientSession::send_packet(std::uint16_t id, const std::any& value)
 }
 
 PlayerId ClientSession::player() const noexcept { return impl_->local.id; }
+EntityId ClientSession::local_entity() const noexcept { return impl_->local.entity; }
+WorldId ClientSession::world() const noexcept { return impl_->local.world; }
 
 }

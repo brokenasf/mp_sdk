@@ -1,29 +1,26 @@
 #pragma once
 
+#include "protocol/fields.hpp"
 #include "protocol/packet_kind.hpp"
 
-#include <mp/shared/types/limits.hpp>
-#include <mp/shared/types/player_id.hpp>
-#include <mp/shared/types/player_state.hpp>
 #include <vector>
-
-namespace mp {
-class PacketWriter;
-class PacketReader;
-}
 
 namespace mp::wire {
 
 struct Sample {
-    PlayerId id{};
-    PlayerState state;
+    EntityId id{};
+    EntityState state;
 };
-inline constexpr std::size_t samples_per_packet = (max_packet_bytes - 7) / 20;
+inline constexpr std::size_t snapshot_header_bytes =
+    sizeof(std::uint16_t) + 2 * sizeof(std::uint32_t) + sizeof(std::uint8_t);
+inline constexpr std::size_t samples_per_packet =
+    (max_packet_bytes - snapshot_header_bytes) / (sizeof(EntityId) + entity_state_bytes);
 
 struct Snapshot {
     static constexpr auto kind = Kind::snapshot;
     std::uint32_t tick{};
-    std::vector<Sample> players;
+    std::uint32_t world_generation{};
+    std::vector<Sample> entities;
 };
 
 bool encode(PacketWriter& writer, const Snapshot& value);
