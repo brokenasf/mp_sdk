@@ -56,7 +56,7 @@ int main(int argc, char** argv)
         } else if (option == "--exit-after-clients" && i + 1 < argc) {
             const std::string_view value = argv[++i];
             const auto parsed = std::from_chars(value.data(), value.data() + value.size(), exit_after);
-            if (parsed.ec != std::errc{} || parsed.ptr != value.end() || !exit_after) return 2;
+            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || !exit_after) return 2;
         } else if (option == "--log" && i + 1 < argc && *argv[i + 1]) {
             config.log_file = std::filesystem::u8path(argv[++i]);
         } else {

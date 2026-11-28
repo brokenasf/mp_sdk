@@ -83,7 +83,8 @@ private:
 #endif
 
 // Every component below the configured directory is opened relative to its
-// verified parent. Windows pins each directory by denying delete sharing.
+// verified parent. Windows denies delete sharing to pin directories while
+// allowing the write access required to publish files inside them.
 class Directory {
 public:
     explicit Directory(const fs::path& root) : path_(fs::absolute(root).lexically_normal())
@@ -140,7 +141,8 @@ private:
 #ifdef _WIN32
     bool pin(const fs::path& path)
     {
-        FileHandle directory(CreateFileW(path.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+        FileHandle directory(CreateFileW(path.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
             nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (!directory.valid()) {
             if (missing(GetLastError())) return false;
