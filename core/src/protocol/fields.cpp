@@ -18,21 +18,42 @@ bool read_player(PacketReader& reader, PlayerInfo& info)
            !info.nickname.empty();
 }
 
-bool write_state(PacketWriter& writer, const EntityState& state)
-{
-    if (!valid_state(state, std::numeric_limits<float>::max())) return false;
-    for (float axis : state.position) if (!writer.f32(axis)) return false;
-    for (float axis : state.rotation) if (!writer.f32(axis)) return false;
-    for (float axis : state.velocity) if (!writer.f32(axis)) return false;
-    return writer.u32(state.animation);
+namespace {
+constexpr std::uint8_t position = 1, rotation = 2, velocity = 4, animation = 8;
 }
 
-bool read_state(PacketReader& reader, EntityState& state)
+std::uint8_t changed_state_fields(const EntityState& baseline, const EntityState& state)
 {
-    for (float& axis : state.position) if (!reader.f32(axis)) return false;
-    for (float& axis : state.rotation) if (!reader.f32(axis)) return false;
-    for (float& axis : state.velocity) if (!reader.f32(axis)) return false;
-    return reader.u32(state.animation) && valid_state(state, std::numeric_limits<float>::max());
+    return (baseline.position != state.position ? position : 0) |
+           (baseline.rotation != state.rotation ? rotation : 0) |
+           (baseline.velocity != state.velocity ? velocity : 0) |
+           (baseline.animation != state.animation ? animation : 0);
+}
+
+void apply_state_fields(EntityState& state, const EntityState& fields, std::uint8_t mask)
+{
+    if (mask & position) state.position = fields.position;
+    if (mask & rotation) state.rotation = fields.rotation;
+    if (mask & velocity) state.velocity = fields.velocity;
+    if (mask & animation) state.animation = fields.animation;
+}
+
+bool write_state(PacketWriter& writer, const EntityState& state, std::uint8_t mask)
+{
+    if (!valid_state(state, std::numeric_limits<float>::max())) return false;
+    if (mask & position) for (float axis : state.position) if (!writer.f32(axis)) return false;
+    if (mask & rotation) for (float axis : state.rotation) if (!writer.f32(axis)) return false;
+    if (mask & velocity) for (float axis : state.velocity) if (!writer.f32(axis)) return false;
+    return !(mask & animation) || writer.u32(state.animation);
+}
+
+bool read_state(PacketReader& reader, EntityState& state, std::uint8_t mask)
+{
+    if (mask & position) for (float& axis : state.position) if (!reader.f32(axis)) return false;
+    if (mask & rotation) for (float& axis : state.rotation) if (!reader.f32(axis)) return false;
+    if (mask & velocity) for (float& axis : state.velocity) if (!reader.f32(axis)) return false;
+    return (!(mask & animation) || reader.u32(state.animation)) &&
+           valid_state(state, std::numeric_limits<float>::max());
 }
 
 bool write_entity(PacketWriter& writer, const Entity& entity)

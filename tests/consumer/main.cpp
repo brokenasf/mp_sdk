@@ -13,5 +13,11 @@ int main()
     if (!object || !server.entity(object) || !server.update_object(object, {}) ||
         !server.destroy_object(object) || server.entity(object)) return 1;
     server.stop();
+    config.movement_mode = mp::MovementMode::input;
+    config.simulate_input = [](const mp::EntityState&, const mp::InputCommand&,
+                               std::chrono::milliseconds, mp::EntityState&) { return true; };
+    mp::ServerSession input_server(config);
+    if (!input_server.start() || client.send_input({{1}})) return 1;
+    input_server.stop();
     return client.player() ? 1 : 0;
 }

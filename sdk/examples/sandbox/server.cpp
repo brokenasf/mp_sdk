@@ -1,5 +1,10 @@
 #include <mp/server/server_session.hpp>
 
+#include "movement.hpp"
+
+#include <charconv>
+#include <string_view>
+
 #include <chrono>
 #include <csignal>
 #include <iostream>
@@ -12,9 +17,19 @@ volatile std::sig_atomic_t stopping = 0;
 
 void stop(int) { stopping = 1; }
 
+class Rules final : public mp::ServerRules {
+public:
+    bool allow_entity_movement(const mp::PlayerInfo& player, const mp::EntityState* previous,
+                               const mp::EntityState& next, std::chrono::milliseconds elapsed) override
+    {
+        return next.velocity[0] <= 5 &&
+               ServerRules::allow_entity_movement(player, previous, next, elapsed);
+    }
+};
+
 }
 
-int main()
+int main(int argc, char** argv)
 {
     using namespace std::chrono_literals;
     using Clock = std::chrono::steady_clock;
@@ -23,6 +38,20 @@ int main()
     config.bind = "127.0.0.1";
     config.port = 0;
     config.capacity = 4;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view option = argv[i];
+        if (option == "--input") {
+            config.movement_mode = mp::MovementMode::input;
+            config.simulate_input = sandbox::simulate;
+        } else if (option == "--snapshot-hz" && i + 1 < argc) {
+            const std::string_view value = argv[++i];
+            const auto result = std::from_chars(value.data(), value.data() + value.size(),
+                                                config.snapshots_per_second);
+            if (result.ec != std::errc{} || result.ptr != value.data() + value.size()) return 2;
+        } else {
+            return 2;
+        }
+    }
 
     bool failed = false;
     mp::ServerSession* running = nullptr;
@@ -34,7 +63,7 @@ int main()
         std::cout << "owned " << player.id << ' ' << owned << std::endl;
         if (!owned) failed = true;
     };
-    mp::ServerSession server(config, {}, {}, std::move(callbacks));
+    mp::ServerSession server(config, std::make_unique<Rules>(), {}, std::move(callbacks));
     running = &server;
 
     std::signal(SIGINT, stop);
@@ -49,12 +78,22 @@ int main()
     std::cout << "listening " << config.bind << ':' << server.port() << " capacity=" << config.capacity << std::endl;
     std::cout << "durable " << durable << std::endl;
 
+    mp::ServerMetrics connected_metrics;
     bool created = false;
     mp::EntityId temporary{};
     Clock::time_point remove_at;
+    auto next_measurement = Clock::now();
     while (!stopping && !failed && server.port()) {
         server.tick();
         const auto now = Clock::now();
+        if (server.metrics().active_players >= 2) {
+            connected_metrics = server.metrics();
+            if (now >= next_measurement) {
+                next_measurement = now + 1s;
+                std::cout << "peer rtt_ms=" << connected_metrics.max_rtt_ms
+                          << " loss=" << connected_metrics.max_packet_loss << std::endl;
+            }
+        }
         if (!created && server.metrics().active_players >= 2) {
             marker.position[0] = 13;
             temporary = server.create_object(0, marker);
@@ -69,6 +108,14 @@ int main()
         }
         std::this_thread::sleep_for(2ms);
     }
+    const auto metrics = server.metrics();
+    std::cout << "sync hz=" << config.snapshots_per_second
+              << " rtt_ms=" << connected_metrics.max_rtt_ms << " loss=" << connected_metrics.max_packet_loss
+              << " udp_sent=" << metrics.udp_sent_bytes << " udp_received=" << metrics.udp_received_bytes
+              << " full_packets=" << metrics.full_snapshot_packets << " full_bytes=" << metrics.full_snapshot_bytes
+              << " delta_packets=" << metrics.delta_snapshot_packets << " delta_bytes=" << metrics.delta_snapshot_bytes
+              << " peak_visible=" << metrics.peak_visible_entities << " max_tick_us=" << metrics.max_tick_us
+              << " overruns=" << metrics.tick_overruns << " recoveries=" << metrics.baseline_recoveries << std::endl;
     server.stop();
     return stopping && !failed ? 0 : 1;
 }

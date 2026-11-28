@@ -21,6 +21,12 @@ struct ServerMetrics {
     std::array<std::uint64_t, 11> rejections{};
     std::uint64_t udp_sent_bytes{};
     std::uint64_t udp_received_bytes{};
+    std::uint64_t full_snapshot_packets{}, full_snapshot_bytes{};
+    std::uint64_t delta_snapshot_packets{}, delta_snapshot_bytes{};
+    std::uint64_t baseline_recoveries{};
+    std::size_t visible_entities{}, peak_visible_entities{};
+    std::uint32_t max_rtt_ms{};
+    double max_packet_loss{}; // ENet estimated fraction in [0, 1].
 };
 
 }

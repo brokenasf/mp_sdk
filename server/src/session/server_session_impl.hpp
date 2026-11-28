@@ -26,11 +26,14 @@ struct ServerSession::Impl {
     void invalid(ServerPlayer& player);
     void join(ServerPlayer& player, PacketReader& reader);
     void movement(ServerPlayer& player, PacketReader& reader, ServerClock::time_point now);
+    void input(ServerPlayer& player, PacketReader& reader, ServerClock::time_point now);
+    void simulate_input(ServerPlayer& player);
     void chat(ServerPlayer& player, PacketReader& reader, ServerClock::time_point now);
     void receive(ServerPlayer& player, const EnetTransport::Event& event, ServerClock::time_point now);
     void simulate(ServerClock::time_point now);
     void update_visibility();
-    void send_snapshots();
+    void send_snapshots(ServerClock::time_point now);
+    void baseline_control(ServerPlayer& player, PacketReader& reader, ServerClock::time_point now);
     ServerPlayer* find(PlayerId id);
     const ServerPlayer* find(PlayerId id) const;
     Entity describe(EntityId id, const EntityRegistry::Entry& entry) const;

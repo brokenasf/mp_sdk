@@ -5,15 +5,17 @@
 #include "network/enet/enet_transport.hpp"
 #include "players/local_player.hpp"
 #include "players/remote_entity.hpp"
-#include "protocol/packet_kind.hpp"
+#include "protocol/messages/snapshot.hpp"
 
 #include <chrono>
+#include <deque>
 #include <map>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace mp::wire {
+struct InputState;
 struct Visibility;
 struct WorldChanged;
 }
@@ -35,6 +37,34 @@ struct ClientSession::Impl {
     void apply(const wire::WorldChanged& world);
     void despawn(EntityId id);
     void clear_remote();
+    void reconcile(const wire::InputState& state);
+    bool apply(wire::Snapshot& snapshot, Clock::time_point now);
+    bool cache_baseline(wire::Snapshot& snapshot);
+    void reset_baselines();
+
+    struct Baseline {
+        std::uint32_t id{};
+        std::map<EntityId, EntityState> samples;
+    };
+    struct Assembly {
+        std::uint32_t id{};
+        std::uint32_t tick{};
+        std::uint8_t count{};
+        std::array<std::vector<wire::Sample>, wire::max_snapshot_parts> parts;
+    };
+    SnapshotClock snapshot_clock;
+    std::uint32_t visibility_tick{};
+    Baseline baseline;
+    Assembly assembly;
+    bool baseline_requested{};
+
+    MovementMode mode = MovementMode::state;
+    unsigned snapshots_per_second = snapshot_hz;
+    EntityState predicted;
+    std::deque<InputCommand> inputs;
+    std::uint32_t processed_input{};
+    std::optional<std::uint32_t> input_state_tick;
+    bool local_dirty{};
 
     ClientCallbacks callbacks;
     EntityCallbacks entities;

@@ -5,7 +5,7 @@
 namespace mp {
 
 void VisibilityQuery::nearest(EntityId self, const Position& origin, const Candidates& candidates,
-                              std::size_t limit, std::vector<EntityId>& output)
+                              std::size_t limit, std::vector<EntityId>& output, double max_distance_squared)
 {
     scratch_.clear();
     scratch_.reserve(candidates.size());
@@ -16,7 +16,7 @@ void VisibilityQuery::nearest(EntityId self, const Position& origin, const Candi
             const auto delta = static_cast<double>(candidate.second[axis]) - origin[axis];
             squared += delta * delta;
         }
-        scratch_.push_back({squared, candidate.first});
+        if (squared <= max_distance_squared) scratch_.push_back({squared, candidate.first});
     }
     const auto count = std::min(scratch_.size(), limit);
     if (count < scratch_.size()) {

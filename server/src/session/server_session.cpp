@@ -42,6 +42,10 @@ bool ServerSession::start()
     auto& session = *impl_;
     const auto& config = session.config;
     if (session.running || session.ticking || !config.capacity || config.capacity > max_players ||
+        !valid_snapshot_rate(config.snapshots_per_second) ||
+        (config.movement_mode != MovementMode::state &&
+         (config.movement_mode != MovementMode::input || !config.simulate_input)) ||
+        (config.streaming_radius && (!std::isfinite(*config.streaming_radius) || *config.streaming_radius <= 0)) ||
         !std::isfinite(config.position_limit) || config.position_limit <= 0 ||
         !session.transport.listen(config.bind, config.port, config.capacity + handshake_slots)) return false;
     session.peers.reserve(config.capacity + handshake_slots);
@@ -196,8 +200,14 @@ bool ServerSession::set_player_world(PlayerId id, WorldId world, const EntitySta
     entry.state = spawn;
     entry.world_generation = generation;
     player->visible.clear();
+    player->visibility_tick = 0;
+    player->confirmed = {};
+    player->pending_baseline = {};
+    player->next_baseline_send = {};
     player->pending.reset();
     player->last_sequence.reset();
+    player->inputs.clear();
+    player->processed_input = 0;
     player->state_at = ServerClock::now();
     return true;
 }

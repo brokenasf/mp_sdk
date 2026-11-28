@@ -107,7 +107,8 @@ void ServerSession::Impl::join(ServerPlayer& player, PacketReader& reader)
         close(player, Error::invalid_nickname, true);
         return;
     }
-    if (message.version != protocol_version) {
+    if (message.version != protocol_version ||
+        (config.movement_mode == MovementMode::input && !message.supports_input)) {
         close(player, Error::incompatible_protocol, true);
         return;
     }
@@ -128,7 +129,8 @@ void ServerSession::Impl::join(ServerPlayer& player, PacketReader& reader)
         close(player, Error::server_full, true);
         return;
     }
-    if (!send(player, wire::Channel::control, wire::pack(wire::Welcome{{id, config.capacity}, {0, entity}}))) {
+    if (!send(player, wire::Channel::control, wire::pack(wire::Welcome{{id, config.capacity}, {0, entity},
+                                                           config.movement_mode, static_cast<std::uint8_t>(config.snapshots_per_second)}))) {
         entities.erase(entity.id);
         close(player, Error::transport, false);
         return;
@@ -158,6 +160,45 @@ void ServerSession::Impl::movement(ServerPlayer& player, PacketReader& reader, S
 
     player.last_sequence = message.sequence;
     player.pending = message;
+}
+
+void ServerSession::Impl::input(ServerPlayer& player, PacketReader& reader, ServerClock::time_point now)
+{
+    wire::InputBatch batch;
+    if (!wire::unpack(reader, batch)) {
+        invalid(player);
+        return;
+    }
+    if (batch.generation != entities.find(player.entity)->world_generation) return;
+    if (!player.movement_limit.take(now)) {
+        ++metrics.rejections[index(Error::rate_limited)];
+        return;
+    }
+
+    auto sequence = batch.first;
+    for (auto& command : batch.commands) {
+        const auto distance = sequence - player.processed_input;
+        if (distance && distance <= max_pending_inputs) player.inputs.try_emplace(sequence, std::move(command));
+        ++sequence;
+    }
+}
+
+void ServerSession::Impl::simulate_input(ServerPlayer& player)
+{
+    auto command = player.inputs.extract(player.processed_input + 1);
+    if (command.empty()) return;
+    ++player.processed_input;
+    const auto* entity = entities.find(player.entity);
+    const auto generation = entity->world_generation;
+    const auto previous = entity->state;
+    auto proposed = previous;
+    if (!config.simulate_input(previous, command.mapped(), simulation_step, proposed) ||
+        !wire::valid_state(proposed, config.position_limit) ||
+        !rules->allow_entity_movement(player.info, &previous, proposed, simulation_step)) {
+        ++metrics.rejections[index(Error::denied)];
+    } else if (auto* current = entities.find(player.entity); current && current->world_generation == generation) {
+        current->state = proposed;
+    }
 }
 
 void ServerSession::Impl::chat(ServerPlayer& player, PacketReader& reader, ServerClock::time_point now)
@@ -212,8 +253,14 @@ void ServerSession::Impl::receive(ServerPlayer& player, const EnetTransport::Eve
         return;
     }
 
-    if (channel == wire::Channel::state && kind == wire::Kind::movement) {
+    if (channel == wire::Channel::state && kind == wire::Kind::input_batch &&
+        config.movement_mode == MovementMode::input) {
+        input(player, reader, now);
+    } else if (channel == wire::Channel::state && kind == wire::Kind::movement &&
+               config.movement_mode == MovementMode::state) {
         movement(player, reader, now);
+    } else if (channel == wire::Channel::control && kind == wire::Kind::baseline_control) {
+        baseline_control(player, reader, now);
     } else if (channel == wire::Channel::chat && kind == wire::Kind::chat_request) {
         chat(player, reader, now);
     } else if (channel != wire::Channel::control ||
@@ -233,6 +280,10 @@ void ServerSession::Impl::simulate(ServerClock::time_point now)
         auto& player = entry.second;
         if (player.closing) continue;
         if (!player.info.id && now >= player.deadline) close(player, Error::timeout, true);
+        if (config.movement_mode == MovementMode::input) {
+            simulate_input(player);
+            continue;
+        }
         if (!player.pending) continue;
         const auto movement = *player.pending;
         player.pending.reset();
@@ -253,14 +304,14 @@ void ServerSession::Impl::simulate(ServerClock::time_point now)
         }
     }
     constexpr auto visibility_period = std::chrono::milliseconds(1000 / visibility_hz);
-    constexpr auto snapshot_period = std::chrono::milliseconds(1000 / snapshot_hz);
+    const auto snapshot_period = std::chrono::milliseconds(1000 / config.snapshots_per_second);
     if (now >= next_visibility) {
         next_visibility += visibility_period * ((now - next_visibility) / visibility_period + 1);
         update_visibility();
     }
     if (now >= next_snapshot) {
         next_snapshot += snapshot_period * ((now - next_snapshot) / snapshot_period + 1);
-        send_snapshots();
+        send_snapshots(now);
     }
 
     transport.flush();

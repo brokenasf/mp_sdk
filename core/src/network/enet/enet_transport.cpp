@@ -120,6 +120,13 @@ void EnetTransport::flush() { if (host_) enet_host_flush(host_.get()); }
 void EnetTransport::close() { host_.reset(); }
 std::uint16_t EnetTransport::port() const noexcept { return host_ ? host_->address.port : 0; }
 
+EnetTransport::PeerQuality EnetTransport::peer_quality(PeerId peer) const noexcept
+{
+    if (!host_ || !peer || peer > host_->peerCount) return {};
+    const auto& native = host_->peers[peer - 1];
+    return {native.roundTripTime, static_cast<double>(native.packetLoss) / ENET_PEER_PACKET_LOSS_SCALE};
+}
+
 std::size_t EnetTransport::max_queue_bytes() const noexcept
 {
     return reliable_bytes_.empty() ? 0 : *std::max_element(reliable_bytes_.begin(), reliable_bytes_.end());

@@ -9,6 +9,7 @@
 #include "protocol/messages/movement.hpp"
 #include "protocol/validation.hpp"
 
+#include <algorithm>
 #include <limits>
 #include <utility>
 
@@ -87,7 +88,7 @@ void ClientSession::tick()
         switch (event.type) {
         case EnetTransport::Event::Type::connected:
             session.phase = Impl::Phase::awaiting_welcome;
-            if (!session.send(wire::Channel::control, wire::pack(wire::Hello{protocol_version, session.nickname}))) {
+            if (!session.send(wire::Channel::control, wire::pack(wire::Hello{protocol_version, session.nickname, bool(session.entities.simulate_input)}))) {
                 session.finish(Error::transport);
                 return;
             }
@@ -112,6 +113,13 @@ void ClientSession::tick()
     }
     if (session.phase == Impl::Phase::active && !session.disconnect_requested) {
         auto& local = session.local;
+        if (!session.inputs.empty() && now >= session.next_state) {
+            session.next_state = now + tick_period;
+            const auto count = std::min(session.inputs.size(), wire::inputs_per_packet);
+            const wire::InputBatch batch{local.world_generation, session.processed_input + 1,
+                                         {session.inputs.begin(), session.inputs.begin() + count}};
+            if (!session.send(wire::Channel::state, wire::pack(batch))) session.report(Error::transport);
+        }
         if (local.pending_state && now >= session.next_state) {
             session.next_state = now + tick_period;
             if (!session.send(wire::Channel::state,
@@ -120,9 +128,15 @@ void ClientSession::tick()
             }
             local.pending_state.reset();
         }
+        if (session.local_dirty && session.entities.local_state) {
+            session.local_dirty = false;
+            const auto predicted = session.predicted;
+            session.entities.local_state(predicted, session.processed_input);
+        }
         if (session.entities.updated || session.callbacks.remote_state) {
+            const auto target = session.snapshot_clock.render_tick(now, session.snapshots_per_second);
             for (auto& entity : session.remote) {
-                const auto state = entity.second.history.sample(now);
+                const auto state = entity.second.history.sample(target);
                 if (!state) continue;
                 if (session.entities.updated) session.entities.updated(entity.first, *state);
                 if (session.callbacks.remote_state && entity.second.player) {
@@ -145,11 +159,27 @@ bool ClientSession::send_state(const PlayerState& state)
 
 bool ClientSession::send_local_state(const EntityState& state)
 {
-    if (impl_->phase != Impl::Phase::active ||
+    if (impl_->phase != Impl::Phase::active || impl_->mode != MovementMode::state ||
         !wire::valid_state(state, std::numeric_limits<float>::max())) return false;
     impl_->local.pending_state = state;
     return true;
 }
+
+bool ClientSession::send_input(const InputCommand& command)
+{
+    auto& session = *impl_;
+    if (session.phase != Impl::Phase::active || session.mode != MovementMode::input ||
+        command.bytes.size() > max_input_bytes || session.inputs.size() == max_pending_inputs) return false;
+    auto next = session.predicted;
+    if (!session.entities.simulate_input(session.predicted, command, simulation_step, next) ||
+        !wire::valid_state(next, std::numeric_limits<float>::max())) return false;
+    session.inputs.push_back(command);
+    session.predicted = next;
+    session.local_dirty = true;
+    return true;
+}
+
+MovementMode ClientSession::movement_mode() const noexcept { return impl_->mode; }
 
 bool ClientSession::send_chat(std::string_view text)
 {

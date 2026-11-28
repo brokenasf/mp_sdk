@@ -40,6 +40,8 @@ public:
     void close();
     std::uint16_t port() const noexcept;
     std::size_t max_queue_bytes() const noexcept;
+    struct PeerQuality { std::uint32_t rtt_ms{}; double loss{}; };
+    PeerQuality peer_quality(PeerId peer) const noexcept;
     std::pair<std::uint32_t, std::uint32_t> take_udp_bytes() noexcept;
 
 private:

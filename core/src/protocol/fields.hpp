@@ -21,8 +21,11 @@ inline constexpr std::size_t max_entity_bytes =
 
 bool write_player(PacketWriter& writer, const PlayerInfo& info);
 bool read_player(PacketReader& reader, PlayerInfo& info);
-bool write_state(PacketWriter& writer, const EntityState& state);
-bool read_state(PacketReader& reader, EntityState& state);
+inline constexpr std::uint8_t all_state_fields = 15;
+std::uint8_t changed_state_fields(const EntityState& baseline, const EntityState& state);
+void apply_state_fields(EntityState& state, const EntityState& fields, std::uint8_t mask);
+bool write_state(PacketWriter& writer, const EntityState& state, std::uint8_t mask = all_state_fields);
+bool read_state(PacketReader& reader, EntityState& state, std::uint8_t mask = all_state_fields);
 
 bool write_entity(PacketWriter& writer, const Entity& entity);
 bool read_entity(PacketReader& reader, Entity& entity);

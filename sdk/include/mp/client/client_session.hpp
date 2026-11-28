@@ -20,6 +20,8 @@ public:
     void tick();
     bool send_state(const PlayerState& state);
     bool send_local_state(const EntityState& state);
+    bool send_input(const InputCommand& command);
+    MovementMode movement_mode() const noexcept;
     bool send_chat(std::string_view text);
     bool send_packet(std::uint16_t id, const std::any& value);
     PlayerId player() const noexcept;

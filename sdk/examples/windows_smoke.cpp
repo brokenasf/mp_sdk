@@ -205,14 +205,14 @@ bool contains(const std::filesystem::path& file, const char* expected)
     return std::string(std::istreambuf_iterator<char>(input), {}).find(expected) != std::string::npos;
 }
 
-bool test_runtime(const std::filesystem::path& directory)
+bool test_runtime(const std::filesystem::path& directory, bool overlay)
 {
     REQUIRE(mp_runtime_initialize(directory.c_str()) == MP_OK);
     mp_log("smoke");
     raise_first_chance_exception();
     REQUIRE(test_signatures());
     REQUIRE(test_hooks());
-    REQUIRE(test_imgui());
+    if (overlay) REQUIRE(test_imgui());
     REQUIRE(test_sessions());
     REQUIRE(mp_runtime_shutdown() == MP_OK);
 
@@ -221,15 +221,17 @@ bool test_runtime(const std::filesystem::path& directory)
     REQUIRE(contains(directory / "mp_game.log", "smoke"));
     REQUIRE(contains(directory / "mp_game-crashes.log", "first-chance code=0xC0000005"));
     REQUIRE(contains(directory / "mp_game-crashes.log", "#0"));
-    REQUIRE(contains(directory / "mp_game-crashes.log", "hook=DXGI Present"));
+    if (overlay) REQUIRE(contains(directory / "mp_game-crashes.log", "hook=DXGI Present"));
     REQUIRE(mp_runtime_initialize(directory.c_str()) == MP_OK);
     REQUIRE(mp_runtime_shutdown() == MP_OK);
     return true;
 }
 }
 
-int main()
+int main(int argc, char** argv)
 {
+    const bool overlay = argc == 1;
+    if (!overlay && (argc != 2 || std::string(argv[1]) != "--headless")) return 2;
     wchar_t temp[MAX_PATH]{};
     wchar_t directory[MAX_PATH]{};
     const DWORD length = GetTempPathW(MAX_PATH, temp);
@@ -237,7 +239,7 @@ int main()
         !DeleteFileW(directory) || !CreateDirectoryW(directory, nullptr))
         return 1;
 
-    const bool ok = test_runtime(directory);
+    const bool ok = test_runtime(directory, overlay);
     if (!ok) {
         mp_runtime_shutdown();
         std::wcerr << L"Logs: " << directory << L'\n';

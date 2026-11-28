@@ -1,4 +1,5 @@
 #include "endpoint.hpp"
+#include "../sandbox/movement.hpp"
 
 #include <mp/client/client_session.hpp>
 #include <mp/shared/console/command_line_usage.hpp>
@@ -48,7 +49,20 @@ int main(int argc, char** argv)
 
     std::map<mp::EntityId, mp::Entity> visible;
     mp::EntityCallbacks entities;
+    std::chrono::steady_clock::time_point next_input;
+    std::uint32_t last_processed{};
+    bool sent_rejected_input = false;
+    bool corrected = false;
     if (sandbox) {
+        entities.simulate_input = sandbox::simulate;
+        entities.local_state = [&](const mp::EntityState& state, std::uint32_t processed) {
+            last_processed = processed;
+            if (!corrected && sent_rejected_input && processed && state.position[0] <= 5 &&
+                state.velocity[0] == 0 && state.animation == 0 && processed > 45) {
+                corrected = true;
+                std::cout << "input settled " << processed << ' ' << state.position[0] << std::endl;
+            }
+        };
         entities.spawned = [&](const mp::Entity& entity) {
             visible.emplace(entity.id, entity);
             std::cout << "entity spawned " << entity.id << ' '
@@ -82,7 +96,7 @@ int main(int argc, char** argv)
         if (client.player()) {
             const auto now = std::chrono::steady_clock::now();
             if (sandbox) {
-                // Scripted adapter input. The SDK only sees the resulting state.
+                // Script the same movement through either SDK model.
                 const auto elapsed = std::chrono::duration<float>(now - joined_at).count();
                 constexpr float move_start = 1.25f;
                 constexpr float move_duration = 1.0f;
@@ -92,7 +106,16 @@ int main(int argc, char** argv)
                 state.position[0] = speed * std::clamp(elapsed - move_start, 0.0f, move_duration);
                 state.velocity[0] = moving ? speed : 0.0f;
                 state.animation = moving ? 1 : 0;
-                failed = !client.send_local_state(state) || failed;
+                if (client.movement_mode() == mp::MovementMode::state) {
+                    failed = !client.send_local_state(state) || failed;
+                } else if (now >= next_input) {
+                    next_input = now + mp::simulation_step;
+                    std::uint8_t action = moving ? 1 : 0;
+                    if (!sent_rejected_input && last_processed && elapsed >= move_start + move_duration) {
+                        action = 2;
+                    }
+                    if (client.send_input({{action}}) && action == 2) sent_rejected_input = true;
+                }
             } else {
                 const auto elapsed = std::chrono::duration<float>(now - begin);
                 client.send_state({{elapsed.count(), 0.0f, 0.0f}, 0.0f});

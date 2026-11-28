@@ -7,12 +7,17 @@ namespace mp::wire {
 
 bool encode(PacketWriter& writer, const Hello& value)
 {
-    return writer.u16(value.version) && writer.utf8(value.nickname, max_nickname_bytes);
+    return writer.u16(value.version) && writer.utf8(value.nickname, max_nickname_bytes) &&
+           (value.version != protocol_version || writer.u8(value.supports_input));
 }
 
 bool decode(PacketReader& reader, Hello& value)
 {
-    return reader.u16(value.version) && reader.utf8(value.nickname, max_nickname_bytes);
+    std::uint8_t input{};
+    if (!reader.u16(value.version) || !reader.utf8(value.nickname, max_nickname_bytes) ||
+        (value.version == protocol_version && (!reader.u8(input) || input > 1))) return false;
+    value.supports_input = input != 0;
+    return true;
 }
 
 }

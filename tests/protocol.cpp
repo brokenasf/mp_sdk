@@ -36,6 +36,8 @@ void roundtrip(const T& value)
     T decoded;
     CHECK(mp::wire::unpack(reader, decoded));
     CHECK(mp::wire::pack(decoded).bytes() == bytes);
+    mp::PacketReader truncated(bytes.data() + 2, bytes.size() - 3);
+    CHECK(!mp::wire::unpack(truncated, decoded));
     bytes.push_back(0);
     mp::PacketReader trailing(bytes.data() + 2, bytes.size() - 2);
     CHECK(!mp::wire::unpack(trailing, decoded));
@@ -54,6 +56,23 @@ void protocol()
     roundtrip(WorldChanged{1, local});
     roundtrip(Rejection{mp::Error::server_full});
     roundtrip(Movement{23, 1, state});
+    roundtrip(InputBatch{1, 7, {{{1, 2}}, {{}}}});
+    roundtrip(InputState{1, 8, 7, state});
+    roundtrip(BaselineControl{1, 80, 3});
+    roundtrip(Snapshot{94, 1, {{10, state}}, 90, 3, 0, 2});
+    const Snapshot static_delta{94, 1, {{10, state, 0}}, 90, 3};
+    const Snapshot full_update{94, 1, {{10, state}}, 90};
+    roundtrip(static_delta);
+    CHECK(pack(static_delta).bytes().size() < pack(full_update).bytes().size());
+    CHECK(pack(InputBatch{0, 1, {{{std::vector<std::uint8_t>(mp::max_input_bytes + 1)}}}}).bytes().empty());
+    auto changed = state;
+    changed.velocity[1] += 5;
+    changed.animation = 2;
+    const auto mask = changed_state_fields(state, changed);
+    auto reconstructed = state;
+    apply_state_fields(reconstructed, changed, mask);
+    CHECK(!changed_state_fields(reconstructed, changed));
+
     roundtrip(ChatRequest{u8"Привет"});
     const mp::ChatMessage chat{{31, "player"}, "hello"};
     roundtrip(Chat{chat});
@@ -136,21 +155,21 @@ void extensions()
 void replication()
 {
     using namespace std::chrono_literals;
-    mp::EntityInterpolation history(100);
-    const auto now = mp::EntityInterpolation::Clock::now();
-    history.push(98, mp::wire::from_player_state({{99, 0, 0}, 0}), now);
-    CHECK(!history.sample(now));
-    history.push(100, mp::wire::from_player_state({{0, 0, 0}, 3.10f}), now);
+    mp::EntityInterpolation history;
+    mp::SnapshotClock clock;
+    const auto now = mp::SnapshotClock::Clock::now();
+    CHECK(!history.sample(clock.render_tick(now, 10)));
+    history.push(clock.observe(100, now), mp::wire::from_player_state({{0, 0, 0}, 3.10f}));
     auto moving = mp::wire::from_player_state({{4, 0, 0}, -3.10f});
     moving.animation = 1;
     moving.velocity[0] = 4;
-    history.push(104, moving, now + 200ms); // Snapshot 102 never arrived.
-    history.push(102, mp::wire::from_player_state({{99, 0, 0}, 0}), now + 210ms);
-    const auto middle = history.sample(now + 250ms);
+    history.push(clock.observe(104, now + 200ms), moving); // Snapshot 102 never arrived.
+    history.push(clock.observe(102, now + 210ms), mp::wire::from_player_state({{99, 0, 0}, 0}));
+    const auto middle = history.sample(clock.render_tick(now + 250ms, 10));
     CHECK(middle && middle->position[0] > 1.99f && middle->position[0] < 2.01f);
     CHECK(std::abs(mp::wire::to_player_state(*middle).yaw) > 3.12f);
     CHECK(middle->velocity[0] > 1.99f && middle->velocity[0] < 2.01f && middle->animation == 0);
-    const auto held = history.sample(now + 1s);
+    const auto held = history.sample(clock.render_tick(now + 1s, 10));
     CHECK(held && held->position[0] == 4 && held->animation == 1);
 
     mp::VisibilityQuery query;

@@ -18,6 +18,7 @@
 #include <cmath>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <thread>
 
@@ -152,6 +153,7 @@ void session()
     CHECK(server.start() && server.port());
 
     raw_rejection(server, mp::wire::pack(mp::wire::Hello{1, "version"}), mp::Error::incompatible_protocol);
+    raw_rejection(server, mp::wire::pack(mp::wire::Hello{2, "version"}), mp::Error::incompatible_protocol);
     raw_rejection(server, mp::wire::pack(mp::wire::Hello{mp::protocol_version, ""}), mp::Error::invalid_nickname);
     raw_rejection(server, mp::wire::pack(mp::wire::Hello{mp::protocol_version, "blocked"}), mp::Error::denied);
     raw_rejection(server, mp::wire::pack(mp::wire::ChatRequest{"early"}), mp::Error::invalid_packet);
@@ -380,7 +382,8 @@ void visibility()
 }
 
 struct WorldClient {
-    WorldClient() : client(client_callbacks(), {}, callbacks()) {}
+    explicit WorldClient(mp::InputSimulation simulate = {})
+        : client(client_callbacks(), {}, callbacks(std::move(simulate))) {}
 
     mp::ClientCallbacks client_callbacks()
     {
@@ -389,9 +392,14 @@ struct WorldClient {
         return result;
     }
 
-    mp::EntityCallbacks callbacks()
+    mp::EntityCallbacks callbacks(mp::InputSimulation simulate)
     {
         mp::EntityCallbacks result;
+        result.simulate_input = std::move(simulate);
+        result.local_state = [&](const mp::EntityState& state, std::uint32_t processed) {
+            predicted = state;
+            acknowledged = processed;
+        };
         result.world_changed = [&](const mp::Entity& entity) {
             CHECK(visible.empty() && client.local_entity() == entity.id && client.world() == entity.world);
             local = entity;
@@ -414,6 +422,8 @@ struct WorldClient {
     }
 
     mp::Entity local;
+    mp::EntityState predicted;
+    std::uint32_t acknowledged{};
     unsigned world_changes{};
     std::vector<mp::Error> errors;
     std::map<mp::EntityId, mp::Entity> visible;
@@ -432,7 +442,9 @@ public:
 
 void world_replication()
 {
-    mp::ServerSession server(config(4), std::make_unique<WorldRules>());
+    auto settings = config(4);
+    settings.streaming_radius = 10;
+    mp::ServerSession server(settings, std::make_unique<WorldRules>());
     CHECK(server.start());
     mp::EntityState origin;
     origin.position[0] = 4;
@@ -486,7 +498,13 @@ void world_replication()
     CHECK(server.entity(second_entity)->state.velocity == motion.velocity);
     CHECK(std::abs(mp::wire::to_player_state(first.visible.at(second_entity).state).yaw - 1) < 0.001f);
 
+    auto outside = origin;
+    outside.position[0] = 24;
+    CHECK(server.update_object(object, outside));
+    run(pump, [&] { return !first.visible.count(object) && !second.visible.count(object); });
     CHECK(server.update_object(object, motion));
+    run(pump, [&] { return first.visible.count(object) && second.visible.count(object); });
+    CHECK(first.spawns[object] == 2 && first.despawns[object] == 1);
     CHECK(server.set_player_world(second_player, 1, origin));
     CHECK(!server.set_player_world(second_player, 1, origin));
     CHECK(!server.entity(attached));
@@ -533,11 +551,83 @@ void world_replication()
     server.stop();
 }
 
+void sync_modes()
+{
+    const mp::InputSimulation simulate = [](const mp::EntityState& previous, const mp::InputCommand& input,
+                                           std::chrono::milliseconds step, mp::EntityState& next) {
+        CHECK(step == mp::simulation_step);
+        if (input.bytes.size() != 1) return false;
+        next = previous;
+        next.position[0] += input.bytes[0];
+        next.animation = input.bytes[0] == 99 ? 99 : 1;
+        return true;
+    };
+
+    auto settings = config(3);
+    settings.movement_mode = mp::MovementMode::input;
+    CHECK(!mp::ServerSession(settings).start());
+    settings.simulate_input = simulate;
+    settings.snapshots_per_second = 7;
+    CHECK(!mp::ServerSession(settings).start());
+    settings.snapshots_per_second = 20;
+    settings.streaming_radius = 10;
+
+    mp::ServerSession server(settings, std::make_unique<WorldRules>());
+    CHECK(server.start());
+    raw_rejection(server, mp::wire::pack(mp::wire::Hello{mp::protocol_version, "no-input"}),
+                  mp::Error::incompatible_protocol);
+
+    WorldClient driver(simulate), observer(simulate);
+    const auto pump = [&] { server.tick(); driver.client.tick(); observer.client.tick(); };
+    CHECK(driver.client.connect("127.0.0.1", server.port(), "driver"));
+    CHECK(observer.client.connect("127.0.0.1", server.port(), "observer"));
+    run(pump, [&] { return driver.client.player() && observer.client.player(); });
+    CHECK(driver.client.movement_mode() == mp::MovementMode::input && !driver.client.send_state({}));
+    CHECK(!driver.client.send_input({std::vector<std::uint8_t>(mp::max_input_bytes + 1)}));
+
+    const auto driver_entity = driver.client.local_entity();
+    const auto nearby = server.create_object(0);
+    const auto owned = server.create_object(0, {}, driver.client.player());
+    CHECK(nearby && owned && driver.client.send_input({{99}}));
+    for (std::size_t i = 1; i < mp::max_pending_inputs; ++i) CHECK(driver.client.send_input({{1}}));
+    CHECK(!driver.client.send_input({{1}}));
+    driver.client.tick();
+    CHECK(driver.predicted.position[0] == 99 + mp::max_pending_inputs - 1);
+    run(pump, [&] { return driver.acknowledged == mp::max_pending_inputs; });
+    CHECK(driver.predicted.position[0] == mp::max_pending_inputs - 1);
+    CHECK(server.entity(driver_entity)->state.position == driver.predicted.position);
+    CHECK(server.metrics().rejections[static_cast<unsigned>(mp::Error::denied)] == 1);
+    run(pump, [&] { return !observer.visible.count(driver_entity) && !driver.visible.count(nearby); });
+
+    mp::EntityState spawn;
+    CHECK(server.set_player_world(driver.client.player(), 1, spawn));
+    run(pump, [&] { return driver.client.world() == 1; });
+    CHECK(driver.acknowledged == 0 && driver.visible.empty() && !server.entity(owned));
+    CHECK(server.set_player_world(driver.client.player(), 0, spawn));
+    run(pump, [&] { return driver.visible.count(nearby) && observer.visible.count(driver_entity); });
+    CHECK(driver.spawns[nearby] == 2 && driver.despawns[nearby] == 1);
+    CHECK(driver.client.send_input({{1}}));
+    run(pump, [&] { return driver.acknowledged == 1; });
+    CHECK(driver.predicted.position[0] == 1 && driver.errors.empty() && observer.errors.empty());
+
+    const auto old_player = driver.client.player();
+    driver.client.disconnect();
+    run(pump, [&] { return !driver.client.player() && !observer.visible.count(driver_entity); });
+    CHECK(driver.client.connect("127.0.0.1", server.port(), "driver"));
+    run(pump, [&] { return driver.client.player() && driver.acknowledged == 0; });
+    CHECK(driver.client.player() != old_player && driver.client.local_entity() != driver_entity);
+    CHECK(driver.client.send_input({{1}}));
+    run(pump, [&] { return driver.acknowledged == 1; });
+    CHECK(driver.predicted.position[0] == 1 && driver.errors.empty() && observer.errors.empty());
+    server.stop();
+}
+
 void stale_world_packets()
 {
     mp::EnetTransport server;
     CHECK(server.listen("127.0.0.1", 0, 1));
-    WorldClient observer;
+    WorldClient observer([](const mp::EntityState&, const mp::InputCommand&, std::chrono::milliseconds,
+                            mp::EntityState& next) { next.position[0] += 1; return true; });
     CHECK(observer.client.connect("127.0.0.1", server.port(), "observer"));
     const mp::Entity local{1, 0, mp::EntityKind::player, {}, {1, "observer"}};
     const mp::Entity object{2, 0, mp::EntityKind::object, {}, {}};
@@ -551,7 +641,7 @@ void stale_world_packets()
         while (server.poll(event) > 0) {
             if (event.type == mp::EnetTransport::Event::Type::received && !peer) {
                 peer = event.peer;
-                send(mp::wire::Channel::control, mp::wire::Welcome{{1, 1}, {0, local}});
+                send(mp::wire::Channel::control, mp::wire::Welcome{{1, 1}, {0, local}, mp::MovementMode::input});
             }
         }
         observer.client.tick();
@@ -569,23 +659,44 @@ void stale_world_packets()
     send(mp::wire::Channel::control, mp::wire::Visibility{20, {}, {object}});
     run(pump, [&] { return observer.world_changes == 3 && observer.spawns[2] == 2; });
 
+    CHECK(observer.client.send_input({{1}}));
+    mp::EntityState authoritative;
+    authoritative.position[0] = 3;
+    send(mp::wire::Channel::state, mp::wire::InputState{2, 22, 1, authoritative});
+    run(pump, [&] { return observer.acknowledged == 1; });
+    CHECK(observer.predicted.position[0] == 3);
+    send(mp::wire::Channel::state, mp::wire::InputState{2, 21, 1, {}});
+    send(mp::wire::Channel::state, mp::wire::InputState{1, 23, 1, {}});
+    send(mp::wire::Channel::state, mp::wire::InputState{2, 24, 0, {}});
+    send(mp::wire::Channel::state, mp::wire::InputState{2, 25, 2, {}});
+
     mp::EntityState stale;
     stale.animation = 99;
     auto current = stale;
     current.animation = 5;
-    send(mp::wire::Channel::state, mp::wire::Snapshot{50, 0, {{2, stale}}});
-    send(mp::wire::Channel::state, mp::wire::Snapshot{19, 2, {{2, stale}}});
-    send(mp::wire::Channel::state, mp::wire::Snapshot{21, 2, {{2, current}}});
+    send(mp::wire::Channel::state, mp::wire::Snapshot{50, 0, {{2, stale}}, 20});
+    send(mp::wire::Channel::state, mp::wire::Snapshot{19, 2, {{2, stale}}, 20});
+    send(mp::wire::Channel::state, mp::wire::Snapshot{21, 2, {{2, current}}, 20});
     run([&] {
         pump();
         CHECK(observer.visible.at(2).state.animation != 99);
     }, [&] { return observer.visible.at(2).state.animation == 5; });
+    CHECK(observer.acknowledged == 1 && observer.predicted.position[0] == 3);
     send(mp::wire::Channel::control, mp::wire::Visibility{22, {2}, {}});
     run(pump, [&] { return observer.despawns[2] == 2; });
-    send(mp::wire::Channel::state, mp::wire::Snapshot{23, 2, {{2, stale}}});
+    send(mp::wire::Channel::state, mp::wire::Snapshot{23, 2, {{2, stale}}, 20});
     send(mp::wire::Channel::control, mp::wire::Visibility{24, {}, {{3, 0, mp::EntityKind::object, {}, {}}}});
     run(pump, [&] { return observer.visible.count(3); });
     CHECK(!observer.visible.count(2));
+
+    send(mp::wire::Channel::control, mp::wire::Visibility{25, {}, {object}});
+    run(pump, [&] { return observer.spawns[2] == 3; });
+    send(mp::wire::Channel::state, mp::wire::Snapshot{29, 2, {{2, stale}}, 20});
+    send(mp::wire::Channel::state, mp::wire::Snapshot{30, 2, {{2, current}}, 25});
+    run([&] {
+        pump();
+        CHECK(observer.visible.at(2).state.animation != 99);
+    }, [&] { return observer.visible.at(2).state.animation == 5; });
 
     const mp::Entity player{4, 0, mp::EntityKind::player, {}, {2, "remote"}};
     send(mp::wire::Channel::control, mp::wire::Visibility{25, {}, {player}});
@@ -599,6 +710,126 @@ void stale_world_packets()
     CHECK(observer.visible.empty() && !observer.spawns.count(5) && !observer.spawns.count(6));
 }
 
+void baseline_recovery()
+{
+    mp::EnetTransport server;
+    CHECK(server.listen("127.0.0.1", 0, 1));
+    WorldClient observer;
+    CHECK(observer.client.connect("127.0.0.1", server.port(), "observer"));
+    mp::PeerId peer{};
+    std::vector<std::uint32_t> replies;
+    const auto send = [&](mp::wire::Channel channel, const auto& message) {
+        CHECK(server.send(peer, channel, mp::wire::pack(message)) == mp::EnetTransport::Send::sent);
+        server.flush();
+    };
+    const auto pump = [&] {
+        mp::EnetTransport::Event event;
+        while (server.poll(event) > 0) {
+            if (event.type != mp::EnetTransport::Event::Type::received) continue;
+            mp::PacketReader reader(event.bytes.data(), event.size);
+            std::uint16_t kind;
+            CHECK(reader.u16(kind));
+            if (kind == static_cast<unsigned>(mp::wire::Kind::hello)) {
+                peer = event.peer;
+                const mp::Entity local{1, 0, mp::EntityKind::player, {}, {1, "observer"}};
+                send(mp::wire::Channel::control, mp::wire::Welcome{{1, 1}, {0, local}});
+            } else {
+                mp::wire::BaselineControl control;
+                CHECK(kind == static_cast<unsigned>(mp::wire::Kind::baseline_control));
+                CHECK(mp::wire::unpack(reader, control) && control.visibility_tick == 10);
+                replies.push_back(control.baseline);
+            }
+        }
+        observer.client.tick();
+    };
+    run(pump, [&] { return observer.client.player(); });
+    const mp::Entity first{2, 0, mp::EntityKind::object, {}, {}};
+    const mp::Entity second{3, 0, mp::EntityKind::object, {}, {}};
+    send(mp::wire::Channel::control, mp::wire::Visibility{10, {}, {first, second}});
+    run(pump, [&] { return observer.visible.size() == 2; });
+    send(mp::wire::Channel::state, mp::wire::Snapshot{10, 0, {{2, {}}}, 10, 1, 0, 2});
+    auto state = first.state;
+    state.animation = 8;
+    const auto mask = mp::wire::changed_state_fields(first.state, state);
+    send(mp::wire::Channel::state, mp::wire::Snapshot{12, 0, {{2, state, mask}}, 10, 1});
+    send(mp::wire::Channel::state, mp::wire::Snapshot{13, 0, {{2, state, mask}}, 10, 1});
+    run(pump, [&] { return !replies.empty(); });
+    CHECK(replies == std::vector<std::uint32_t>{0} && observer.visible.at(2).state.animation == 0);
+    send(mp::wire::Channel::state, mp::wire::Snapshot{10, 0, {{3, {}}}, 10, 1, 1, 2});
+    run(pump, [&] { return replies.size() == 2; });
+    CHECK(replies.back() == 1);
+    send(mp::wire::Channel::state, mp::wire::Snapshot{14, 0, {{2, state, mask}}, 10, 1});
+    run(pump, [&] { return observer.visible.at(2).state.animation == 8; });
+    send(mp::wire::Channel::state, mp::wire::Snapshot{15, 0, {{2, {}, 0}}, 10, 1});
+    run(pump, [&] { return observer.visible.at(2).state.animation == 0; });
+    CHECK(observer.errors.empty());
+}
+
+void server_baseline_retry()
+{
+    mp::ServerSession server(config(1));
+    CHECK(server.start());
+    mp::EntityId target{};
+    for (std::size_t i = 0; i <= mp::wire::samples_per_packet; ++i) {
+        target = server.create_object(0);
+        CHECK(target);
+    }
+
+    mp::EnetTransport raw;
+    const auto peer = raw.connect("127.0.0.1", server.port());
+    CHECK(peer);
+    std::optional<mp::wire::Snapshot> baseline;
+    unsigned last_part{};
+    bool live_after_loss = false;
+    bool got_delta = false;
+    const auto send = [&](auto message) {
+        CHECK(raw.send(peer, mp::wire::Channel::control, mp::wire::pack(message)) ==
+              mp::EnetTransport::Send::sent);
+        raw.flush();
+    };
+    const auto pump = [&] {
+        server.tick();
+        mp::EnetTransport::Event event;
+        while (raw.poll(event) > 0) {
+            if (event.type == mp::EnetTransport::Event::Type::connected) {
+                send(mp::wire::Hello{mp::protocol_version, "drop-one-part"});
+                continue;
+            }
+            CHECK(event.type == mp::EnetTransport::Event::Type::received);
+            mp::PacketReader reader(event.bytes.data(), event.size);
+            std::uint16_t kind;
+            CHECK(reader.u16(kind));
+            if (kind != static_cast<unsigned>(mp::wire::Kind::snapshot)) continue;
+            mp::wire::Snapshot frame;
+            CHECK(mp::wire::unpack(reader, frame));
+            if (frame.parts) {
+                CHECK(frame.parts == 2);
+                if (!baseline) baseline = frame;
+                CHECK(frame.baseline == baseline->baseline && frame.tick == baseline->tick);
+                if (frame.part == frame.parts - 1) ++last_part;
+            } else if (frame.delta()) {
+                CHECK(last_part >= 2 && frame.baseline == baseline->baseline);
+                got_delta = true;
+            } else {
+                for (const auto& sample : frame.entities) {
+                    if (sample.id == target && sample.state.position[0] == 1) live_after_loss = true;
+                }
+            }
+        }
+    };
+    run(pump, [&] { return last_part == 1; });
+    mp::EntityState changed;
+    changed.position[0] = 1;
+    CHECK(server.update_object(target, changed));
+    send(mp::wire::BaselineControl{baseline->world_generation, baseline->visibility_tick, baseline->baseline + 1});
+    run(pump, [&] { return last_part == 2; });
+    CHECK(live_after_loss && !got_delta && server.metrics().baseline_recoveries == 1);
+    send(mp::wire::BaselineControl{baseline->world_generation, baseline->visibility_tick, baseline->baseline});
+    run(pump, [&] { return got_delta; });
+    CHECK(server.metrics().delta_snapshot_packets > 0);
+    server.stop();
+}
+
 }
 
 int main()
@@ -608,5 +839,8 @@ int main()
     restart_after_bind_error();
     visibility();
     world_replication();
+    sync_modes();
     stale_world_packets();
+    baseline_recovery();
+    server_baseline_retry();
 }

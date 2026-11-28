@@ -5,7 +5,7 @@
 
 namespace mp {
 
-inline constexpr std::uint16_t protocol_version = 2;
+inline constexpr std::uint16_t protocol_version = 3;
 inline constexpr std::size_t max_players = 1000;
 inline constexpr std::size_t max_visible_players = 64;
 inline constexpr std::size_t max_objects = 1024;
@@ -17,6 +17,7 @@ inline constexpr std::size_t max_chat_bytes = 256;
 inline constexpr unsigned tick_hz = 20;
 inline constexpr unsigned visibility_hz = 5;
 inline constexpr unsigned snapshot_hz = 10;
+constexpr bool valid_snapshot_rate(unsigned hz) noexcept { return hz == 5 || hz == 10 || hz == 20; }
 inline constexpr unsigned interpolation_ms = 150;
 inline constexpr std::uint16_t default_port = 27020;
 

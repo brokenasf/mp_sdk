@@ -1,6 +1,6 @@
 #pragma once
 
-#include <mp/shared/types/entity.hpp>
+#include <mp/shared/types/input.hpp>
 
 #include <functional>
 
@@ -13,6 +13,10 @@ struct EntityCallbacks {
     std::function<void(const Entity&)> spawned;
     std::function<void(EntityId, const EntityState&)> updated;
     std::function<void(EntityId)> despawned;
+    InputSimulation simulate_input;
+    // Published by tick after prediction or reconciliation. The sequence is the
+    // last input processed by the server, including inputs it rejected.
+    std::function<void(const EntityState&, std::uint32_t)> local_state;
 };
 
 }

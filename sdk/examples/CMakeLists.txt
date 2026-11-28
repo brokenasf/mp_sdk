@@ -29,4 +29,5 @@ if(BUILD_TESTING AND WIN32)
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
             "$<TARGET_FILE:mp_game>" "$<TARGET_FILE_DIR:mp_game_smoke>")
     add_test(NAME runtime_smoke COMMAND mp_game_smoke)
+    add_test(NAME runtime_sdk_smoke COMMAND mp_game_smoke --headless)
 endif()

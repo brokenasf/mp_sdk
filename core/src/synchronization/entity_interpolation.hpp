@@ -8,19 +8,28 @@
 
 namespace mp {
 
-class EntityInterpolation {
+class SnapshotClock {
 public:
     using Clock = std::chrono::steady_clock;
-    explicit EntityInterpolation(std::uint32_t visible_since) : visible_since_(visible_since) {}
-    void push(std::uint32_t tick, const EntityState& state, Clock::time_point now);
-    std::optional<EntityState> sample(Clock::time_point now);
+    std::uint64_t observe(std::uint32_t tick, Clock::time_point now);
+    double render_tick(Clock::time_point now, unsigned snapshots_per_second);
+
+private:
+    std::uint64_t latest_{};
+    std::uint64_t anchor_tick_{};
+    Clock::time_point anchor_{};
+    double rendered_{};
+    bool started_{};
+};
+
+class EntityInterpolation {
+public:
+    void push(std::uint64_t tick, const EntityState& state);
+    std::optional<EntityState> sample(double target);
 
 private:
     struct Sample { std::uint64_t tick; EntityState state; };
-    std::uint32_t visible_since_;
     std::deque<Sample> samples_;
-    Clock::time_point anchor_{};
-    std::uint64_t anchor_tick_{};
 };
 
 }
