@@ -1,0 +1,34 @@
+# Native builds, installed SDK and restored dependencies
+/build/
+/sdk/
+/x64/
+/x86/
+/launcher/x64/
+/launcher/x86/
+/launcher/**/[Oo]bj/
+/core/**/[Oo]bj/
+/adapters/**/[Oo]bj/
+/launcher/compat/samp/bin/
+vcpkg_installed/
+
+# Frontend dependencies and generated output
+node_modules/
+/launcher/ui/dist/
+/launcher/ui/.vite/
+*.tsbuildinfo
+
+# Local configuration, editor settings and diagnostics
+.env
+.env.*
+!.env.example
+!.env.sample
+/CMakeUserPresets.json
+.vs/
+*.user
+*.suo
+*.VC.db
+*.binlog
+*.log
+*.dmp
+__pycache__/
+*.pyc

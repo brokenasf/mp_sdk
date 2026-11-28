@@ -1,0 +1,33 @@
+@import "@fontsource/manrope/400.css";
+@import "@fontsource/manrope/600.css";
+@import "@fontsource/manrope/700.css";
+@import "@fontsource/manrope/800.css";
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+	body { @apply bg-night font-body text-cream antialiased; }
+	:focus-visible { @apply outline-none ring-2 ring-pink ring-offset-2 ring-offset-night; }
+	img { -webkit-user-drag: none; }
+	/* Thin dark scrollbars like the reference (WebView2 is Chromium). */
+	::-webkit-scrollbar { width: 6px; }
+	::-webkit-scrollbar-thumb { @apply rounded-full bg-raise; }
+	::-webkit-scrollbar-track { background: transparent; }
+}
+
+@property --launcher-update-fill {
+	syntax: "<percentage>";
+	inherits: false;
+	initial-value: 0%;
+}
+
+.launcher-update-ring {
+	@apply absolute inset-0 rounded-full bg-pink;
+	mask-image: conic-gradient(#000 var(--launcher-update-fill), transparent 0);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.launcher-update-ring { transition: --launcher-update-fill 180ms ease-out; }
+}

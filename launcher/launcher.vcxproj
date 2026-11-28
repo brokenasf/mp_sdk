@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>17.0</VCProjectVersion>
+    <Keyword>Win32Proj</Keyword>
+    <ProjectGuid>{151A42ED-0630-4C03-9FA3-415E36B42D57}</ProjectGuid>
+    <RootNamespace>launcher</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <!-- vcpkg dependencies from vcpkg.json:
+       root from the VCPKG_ROOT environment variable, skipped when an integration already imported vcpkg.props. -->
+  <PropertyGroup Label="Vcpkg">
+    <VcpkgEnableManifest>true</VcpkgEnableManifest>
+    <VcpkgTriplet>x64-windows-static</VcpkgTriplet>
+    <VcpkgManifestRoot>$(ProjectDir)</VcpkgManifestRoot>
+    <VcpkgRoot Condition="'$(VcpkgRoot)' == '' and '$(VCPKG_ROOT)' != ''">$([MSBuild]::EnsureTrailingSlash('$(VCPKG_ROOT)'))</VcpkgRoot>
+  </PropertyGroup>
+  <Import Project="$(VcpkgRoot)scripts\buildsystems\msbuild\vcpkg.props" Condition="'$(VcpkgPropsImported)' != 'true' and Exists('$(VcpkgRoot)scripts\buildsystems\msbuild\vcpkg.props')" />
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings" />
+  <ImportGroup Label="Shared" />
+  <PropertyGroup Label="UserMacros" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <OutDir>$(ProjectDir)..\x64\$(Configuration)\</OutDir>
+    <IntDir>$(ProjectDir)x64\$(Configuration)\obj\</IntDir>
+    <IncludePath>$(ProjectDir);$(ProjectDir)compat\samp;$(IncludePath)</IncludePath>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <OutDir>$(ProjectDir)..\x64\$(Configuration)\</OutDir>
+    <IntDir>$(ProjectDir)x64\$(Configuration)\obj\</IntDir>
+    <IncludePath>$(ProjectDir);$(ProjectDir)compat\samp;$(IncludePath)</IncludePath>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <SDLCheck>true</SDLCheck>
+      <ConformanceMode>true</ConformanceMode>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions Condition="'$(Configuration)'=='Release'">NDEBUG;WIN32_LEAN_AND_MEAN;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebug</RuntimeLibrary>
+      <RuntimeLibrary Condition="'$(Configuration)'=='Release'">MultiThreaded</RuntimeLibrary>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <AdditionalOptions Condition="'$(Configuration)'=='Release'">/PDBALTPATH:%_PDB% %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalDependencies>WebView2LoaderStatic.lib;Winhttp.lib;Bcrypt.lib;Ws2_32.lib;Shell32.lib;Shlwapi.lib;Ole32.lib;Dwmapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <EnableUAC>true</EnableUAC>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="bridge\bridge.cpp" />
+    <ClCompile Include="game\game_launch.cpp" />
+    <ClCompile Include="game\game_process.cpp" />
+    <ClCompile Include="game\pe_exports.cpp" />
+    <ClCompile Include="app\log.cpp" />
+    <ClCompile Include="app\main.cpp" />
+    <ClCompile Include="platform\settings.cpp" />
+    <ClCompile Include="platform\launcher_update.cpp" />
+    <ClCompile Include="platform\game_install.cpp" />
+    <ClCompile Include="platform\arizona_servers.cpp" />
+    <ClCompile Include="app\webview_host.cpp" />
+    <ClCompile Include="app\window.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="$(IntDir)launcher_ui.rc" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="bridge\bridge.hpp" />
+    <ClInclude Include="game\game_launch.hpp" />
+    <ClInclude Include="game\game_process.hpp" />
+    <ClInclude Include="game\pe_exports.hpp" />
+    <ClInclude Include="app\log.hpp" />
+    <ClInclude Include="platform\settings.hpp" />
+    <ClInclude Include="platform\download.hpp" />
+    <ClInclude Include="platform\launcher_update.hpp" />
+    <ClInclude Include="platform\game_install.hpp" />
+    <ClInclude Include="platform\arizona_servers.hpp" />
+    <ClInclude Include="app\webview_host.hpp" />
+    <ClInclude Include="app\window.hpp" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Import Project="$(VcpkgRoot)scripts\buildsystems\msbuild\vcpkg.targets" Condition="'$(VcpkgPropsImported)' == 'true' and Exists('$(VcpkgRoot)scripts\buildsystems\msbuild\vcpkg.targets')" />
+  <Target Name="OrvexCheckVcpkg" BeforeTargets="PrepareForBuild" Condition="'$(VcpkgPropsImported)' != 'true'">
+    <Error Text="vcpkg not found: set the VCPKG_ROOT environment variable to your vcpkg clone (now '$(VCPKG_ROOT)', docs/build.md)." />
+  </Target>
+  <!-- Embed the Vite output in the launcher. Needs Node.js on PATH. -->
+  <Target Name="BuildLauncherUi" BeforeTargets="PrepareForBuild">
+    <Exec Command="npm ci" WorkingDirectory="$(ProjectDir)ui" Condition="!Exists('$(ProjectDir)ui\node_modules')" />
+    <Exec Command="npm run build" WorkingDirectory="$(ProjectDir)ui" />
+    <Exec Command="node ui/embed.mjs &quot;$(IntDir).&quot;" WorkingDirectory="$(ProjectDir)" />
+  </Target>
+  <Target Name="WriteLauncherUpdateManifest" AfterTargets="Build"
+          Condition="'$(Configuration)' == 'Release' And '$(TargetName)' == 'launcher'">
+    <Exec Command="node write_update_manifest.mjs &quot;$(TargetPath)&quot;" WorkingDirectory="$(ProjectDir)" />
+  </Target>
+</Project>
