@@ -13,10 +13,12 @@
 namespace mp {
 
 struct ServerSession::Impl {
-    Impl(ServerConfig config, std::unique_ptr<ServerRules> rules, PacketRegistry packets);
+    Impl(ServerConfig config, std::unique_ptr<ServerRules> rules, PacketRegistry packets,
+         ServerCallbacks callbacks);
 
     bool send(ServerPlayer& player, wire::Channel channel, const PacketWriter& packet);
     void track_udp();
+    void retire(const ServerPlayer& player);
     void remove(PeerId peer);
     void close(ServerPlayer& player, Error error, bool send_reason);
     void reject(ServerPlayer& player, Error error);
@@ -33,6 +35,7 @@ struct ServerSession::Impl {
     ServerConfig config;
     std::unique_ptr<ServerRules> rules;
     PacketRegistry packets;
+    ServerCallbacks callbacks;
     EnetTransport transport;
     ServerMetrics metrics;
     std::unordered_map<PeerId, ServerPlayer> peers;

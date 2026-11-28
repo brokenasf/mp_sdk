@@ -30,9 +30,10 @@ bool allowed_text(std::string_view text)
 
 }
 
-ServerSession::Impl::Impl(ServerConfig config, std::unique_ptr<ServerRules> rules, PacketRegistry packets)
+ServerSession::Impl::Impl(ServerConfig config, std::unique_ptr<ServerRules> rules,
+                          PacketRegistry packets, ServerCallbacks callbacks)
     : config(std::move(config)), rules(rules ? std::move(rules) : std::make_unique<ServerRules>()),
-      packets(std::move(packets)) {}
+      packets(std::move(packets)), callbacks(std::move(callbacks)) {}
 
 bool ServerSession::Impl::send(ServerPlayer& player, wire::Channel channel, const PacketWriter& packet)
 {
@@ -59,13 +60,19 @@ void ServerSession::Impl::track_udp()
     metrics.udp_received_bytes += counters.second;
 }
 
+void ServerSession::Impl::retire(const ServerPlayer& player)
+{
+    if (!players.erase(player.info.id)) return;
+    metrics.active_players = players.size();
+    if (callbacks.disconnected) callbacks.disconnected(player.info);
+}
+
 void ServerSession::Impl::remove(PeerId peer)
 {
     const auto found = peers.find(peer);
     if (found == peers.end()) return;
-    if (found->second.info.id) players.erase(found->second.info.id);
+    retire(found->second);
     peers.erase(found);
-    metrics.active_players = players.size();
 }
 
 void ServerSession::Impl::close(ServerPlayer& player, Error error, bool send_reason)
@@ -77,8 +84,7 @@ void ServerSession::Impl::close(ServerPlayer& player, Error error, bool send_rea
         send(player, wire::Channel::control, wire::pack(wire::Rejection{error}));
     }
     transport.disconnect(player.peer, static_cast<std::uint32_t>(error), send_reason);
-    if (player.info.id) players.erase(player.info.id);
-    metrics.active_players = players.size();
+    retire(player);
 }
 
 void ServerSession::Impl::reject(ServerPlayer& player, Error error)
@@ -124,6 +130,7 @@ void ServerSession::Impl::join(ServerPlayer& player, PacketReader& reader)
     player.visible.reserve(max_visible_players);
     players.emplace(id, player.peer);
     metrics.active_players = players.size();
+    if (callbacks.connected) callbacks.connected(player.info);
 }
 
 void ServerSession::Impl::movement(ServerPlayer& player, PacketReader& reader, ServerClock::time_point now)

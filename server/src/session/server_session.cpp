@@ -16,10 +16,21 @@ constexpr std::size_t handshake_slots = 32;
 constexpr std::size_t receive_budget = 4096;
 constexpr auto receive_time_budget = 4ms;
 
+struct DispatchScope {
+    explicit DispatchScope(bool& active) : active(active) { active = true; }
+    ~DispatchScope() { active = false; }
+    bool& active;
+};
+
 }
 
 ServerSession::ServerSession(ServerConfig config, std::unique_ptr<ServerRules> rules, PacketRegistry packets)
-    : impl_(std::make_unique<Impl>(std::move(config), std::move(rules), std::move(packets))) {}
+    : ServerSession(std::move(config), std::move(rules), std::move(packets), {}) {}
+
+ServerSession::ServerSession(ServerConfig config, std::unique_ptr<ServerRules> rules,
+                             PacketRegistry packets, ServerCallbacks callbacks)
+    : impl_(std::make_unique<Impl>(std::move(config), std::move(rules), std::move(packets),
+                                   std::move(callbacks))) {}
 
 ServerSession::~ServerSession() = default;
 
@@ -27,7 +38,7 @@ bool ServerSession::start()
 {
     auto& session = *impl_;
     const auto& config = session.config;
-    if (session.running || !config.capacity || config.capacity > max_players ||
+    if (session.running || session.ticking || !config.capacity || config.capacity > max_players ||
         !std::isfinite(config.position_limit) || config.position_limit <= 0 ||
         !session.transport.listen(config.bind, config.port, config.capacity + handshake_slots)) return false;
     session.peers.reserve(config.capacity + handshake_slots);
@@ -48,8 +59,7 @@ void ServerSession::tick()
 {
     auto& session = *impl_;
     if (!session.running || session.ticking) return;
-    session.ticking = true;
-    struct Reset { bool& active; ~Reset() { active = false; } } reset{session.ticking};
+    const DispatchScope dispatch(session.ticking);
 
     const auto started = ServerClock::now();
     EnetTransport::Event event;
@@ -89,6 +99,8 @@ void ServerSession::stop()
 {
     auto& session = *impl_;
     if (!session.running || session.ticking) return;
+    const DispatchScope dispatch(session.ticking);
+    session.running = false;
     for (auto& entry : session.peers) {
         if (!entry.second.closing) {
             session.transport.disconnect(entry.first, static_cast<std::uint32_t>(Error::server_shutdown), false);
@@ -97,17 +109,16 @@ void ServerSession::stop()
     session.transport.flush();
     session.track_udp();
     session.transport.close();
+    for (const auto& entry : session.peers) session.retire(entry.second);
     session.peers.clear();
-    session.players.clear();
     session.chat_times.clear();
-    session.metrics.active_players = 0;
     session.metrics.max_peer_queue_bytes = 0;
-    session.running = false;
 }
 
 bool ServerSession::send_packet(PlayerId id, std::uint16_t kind, const std::any& value)
 {
     auto& session = *impl_;
+    if (!session.running) return false;
     auto* player = session.find(id);
     return player && session.send(*player, wire::Channel::control,
         wire::pack_custom(session.packets, Direction::server_to_client, kind, value));

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <mp/server/server_callbacks.hpp>
 #include <mp/server/server_config.hpp>
 #include <mp/server/server_metrics.hpp>
 #include <mp/server/server_rules.hpp>
@@ -13,6 +14,8 @@ class ServerSession {
 public:
     explicit ServerSession(ServerConfig config = {}, std::unique_ptr<ServerRules> rules = {},
                            PacketRegistry packets = {});
+    ServerSession(ServerConfig config, std::unique_ptr<ServerRules> rules,
+                  PacketRegistry packets, ServerCallbacks callbacks);
     ~ServerSession();
 
     // Use one owner thread. Pump frequently to service sockets between simulation ticks.

@@ -22,7 +22,7 @@ int main(int argc, char** argv)
     mp::ClientCallbacks callbacks;
     callbacks.connected = [&](const mp::SessionInfo& session) {
         joined = true;
-        std::cout << "connected as " << session.player << '\n';
+        std::cout << "connected as " << session.player << std::endl;
     };
     callbacks.spawned = [](const mp::PlayerInfo& player) {
         std::cout << "spawn " << player.id << ' ' << player.nickname << '\n';

@@ -3,10 +3,12 @@
 #include <mp/client/client_session.hpp>
 #include <mp/server/server_session.hpp>
 #include "network/enet/enet_transport.hpp"
+#include "protocol/messages/chat.hpp"
 #include "protocol/message_codec.hpp"
 #include "protocol/messages/chat_request.hpp"
 #include "protocol/messages/hello.hpp"
 #include "protocol/messages/rejection.hpp"
+#include "protocol/messages/welcome.hpp"
 
 #include <algorithm>
 #include <memory>
@@ -123,7 +125,23 @@ void session()
         CHECK(running->send_packet(id, ping, value));
     });
     add(server_packets, server_only, mp::Direction::server_to_client, [&](auto, const auto&) { forbidden = true; });
-    mp::ServerSession server(config(2), std::make_unique<Rules>(), std::move(server_packets));
+    std::vector<mp::PlayerId> joined;
+    std::set<mp::PlayerId> active;
+    std::set<mp::PlayerId> left;
+    mp::ServerCallbacks callbacks;
+    callbacks.connected = [&](const mp::PlayerInfo& player) {
+        CHECK(player.id && !player.nickname.empty());
+        CHECK(active.insert(player.id).second);
+        joined.push_back(player.id);
+        CHECK(running->metrics().active_players == active.size());
+    };
+    callbacks.disconnected = [&](const mp::PlayerInfo& player) {
+        CHECK(!player.nickname.empty() && active.erase(player.id) == 1);
+        CHECK(left.insert(player.id).second);
+        CHECK(running->metrics().active_players == active.size());
+        CHECK(!running->send_packet(player.id, ping, std::uint32_t{42}));
+    };
+    mp::ServerSession server(config(2), std::make_unique<Rules>(), std::move(server_packets), std::move(callbacks));
     running = &server;
     CHECK(server.start() && server.port());
 
@@ -131,6 +149,7 @@ void session()
     raw_rejection(server, mp::wire::pack(mp::wire::Hello{mp::protocol_version, ""}), mp::Error::invalid_nickname);
     raw_rejection(server, mp::wire::pack(mp::wire::Hello{mp::protocol_version, "blocked"}), mp::Error::denied);
     raw_rejection(server, mp::wire::pack(mp::wire::ChatRequest{"early"}), mp::Error::invalid_packet);
+    CHECK(joined.empty() && left.empty());
 
     mp::PacketRegistry client_packets;
     add(client_packets, ping, mp::Direction::both, [&](auto, const auto& value) { ping_value = value; });
@@ -151,6 +170,7 @@ void session()
     const auto two = second.client.player();
     CHECK(one != two && server.metrics().active_players == 2);
     raw_rejection(server, mp::wire::pack(mp::wire::Hello{mp::protocol_version, "full"}), mp::Error::server_full);
+    CHECK((active == std::set{one, two}) && joined.size() == 2 && left.empty());
 
     first.client.send_state({});
     second.client.send_state({{15, 4, 0}, 0.25f});
@@ -179,13 +199,105 @@ void session()
     second.client.disconnect();
     run(pump, [&] { return second.disconnects == 1 && first.lost.count(two); });
     CHECK(server.metrics().active_players == 1);
+    CHECK(left == std::set{two});
     CHECK(second.client.connect("127.0.0.1", server.port(), "two again"));
     run(pump, [&] { return second.client.player() != 0; });
     CHECK(second.client.player() != two);
+    const auto replacement = second.client.player();
     server.stop();
+    server.stop();
+    CHECK((left == std::set{one, two, replacement}) && active.empty() && joined.size() == 3);
     run(pump, [&] { return first.disconnects == 1 && second.disconnects == 2; });
     CHECK(!server.port() && server.start());
     server.stop();
+}
+
+void malformed_session()
+{
+    unsigned disconnects = 0;
+    mp::ServerCallbacks callbacks;
+    callbacks.disconnected = [&](const mp::PlayerInfo&) { ++disconnects; };
+    mp::ServerSession server(config(1), {}, {}, std::move(callbacks));
+    CHECK(server.start());
+    mp::EnetTransport raw;
+    const auto peer = raw.connect("127.0.0.1", server.port());
+    CHECK(peer);
+    bool admitted = false;
+    bool disconnected = false;
+    std::vector<mp::Error> errors;
+    std::vector<std::string> messages;
+    const auto send = [&](mp::wire::Channel channel, const mp::PacketWriter& packet) {
+        CHECK(raw.send(peer, channel, packet) == mp::EnetTransport::Send::sent);
+    };
+    const auto pump = [&] {
+        server.tick();
+        mp::EnetTransport::Event event;
+        while (raw.poll(event) > 0) {
+            if (event.type == mp::EnetTransport::Event::Type::connected) {
+                send(mp::wire::Channel::control, mp::wire::pack(mp::wire::Hello{mp::protocol_version, "sender"}));
+            } else if (event.type == mp::EnetTransport::Event::Type::received) {
+                mp::PacketReader reader(event.bytes.data(), event.size);
+                std::uint16_t kind;
+                CHECK(reader.u16(kind));
+                switch (static_cast<mp::wire::Kind>(kind)) {
+                case mp::wire::Kind::welcome: {
+                    mp::wire::Welcome reply;
+                    CHECK(mp::wire::unpack(reader, reply));
+                    admitted = true;
+                    break;
+                }
+                case mp::wire::Kind::rejection: {
+                    mp::wire::Rejection reply;
+                    CHECK(mp::wire::unpack(reader, reply));
+                    errors.push_back(reply.error);
+                    break;
+                }
+                case mp::wire::Kind::chat_message: {
+                    mp::wire::Chat reply;
+                    CHECK(mp::wire::unpack(reader, reply));
+                    messages.push_back(reply.message.text);
+                    break;
+                }
+                default: CHECK(false);
+                }
+            } else {
+                disconnected = true;
+            }
+        }
+        raw.flush();
+    };
+    run(pump, [&] { return admitted; });
+    const auto invalid_packet = static_cast<std::size_t>(mp::Error::invalid_packet);
+    mp::PacketWriter truncated;
+    CHECK(truncated.u16(static_cast<std::uint16_t>(mp::wire::Kind::chat_request)) && truncated.u16(5) && truncated.u8('h'));
+    send(mp::wire::Channel::chat, truncated);
+    run(pump, [&] { return !errors.empty(); });
+    CHECK(errors == std::vector{mp::Error::invalid_packet} && messages.empty());
+    CHECK(server.metrics().rejections[invalid_packet] == 1 && server.metrics().active_players == 1);
+
+    send(mp::wire::Channel::chat, mp::wire::pack(mp::wire::ChatRequest{"still connected"}));
+    run(pump, [&] { return !messages.empty(); });
+    CHECK(messages == std::vector<std::string>{"still connected"});
+
+    mp::PacketWriter invalid_header;
+    CHECK(invalid_header.u8(0));
+    for (unsigned i = 0; i < 8; ++i) send(mp::wire::Channel::control, invalid_header);
+    run(pump, [&] { return disconnected; });
+    server.stop();
+    CHECK(disconnects == 1 && server.metrics().active_players == 0);
+}
+
+void restart_after_bind_error()
+{
+    auto settings = config(1);
+    mp::ServerSession owner(settings);
+    CHECK(owner.start());
+    settings.port = owner.port();
+    mp::ServerSession contender(settings);
+    CHECK(!contender.start() && !contender.port());
+    owner.stop();
+    CHECK(contender.start() && contender.port() == settings.port);
+    contender.stop();
 }
 
 void visibility()
@@ -234,5 +346,7 @@ void visibility()
 int main()
 {
     session();
+    malformed_session();
+    restart_after_bind_error();
     visibility();
 }
