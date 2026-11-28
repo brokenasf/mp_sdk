@@ -1,5 +1,6 @@
 #pragma once
 
+#include <mp/client/client_export.hpp>
 #include <mp/client/client_session.hpp>
 #include <mp/runtime/result.h>
 
@@ -10,7 +11,7 @@ namespace mp {
 
 // Construct, drive and destroy on a single owner thread. Callbacks must not
 // reenter lifecycle methods. The path must identify a trusted local module.
-class AdapterClient {
+class MP_CLIENT_API AdapterClient {
 public:
     explicit AdapterClient(ClientCallbacks callbacks = {}, PacketRegistry packets = {});
     ~AdapterClient();

@@ -14,8 +14,8 @@
  */
 class c_window {
 public:
-	static constexpr wchar_t k_class_name[] = L"OrvexRP.Launcher";
-	static constexpr wchar_t k_title[] = L"Orvex RP";	// the public name (web/frontend/), also the message box title
+	static constexpr wchar_t k_class_name[] = L"universal_mp.Launcher";
+	static constexpr wchar_t k_title[] = L"universal_mp";	// the public name (web/frontend/), also the message box title
 
 	bool create(HINSTANCE instance);
 	void show();

@@ -11,7 +11,7 @@
 #include <nlohmann/json.hpp>
 
 namespace {
-	constexpr wchar_t k_directory_name[] = L"orvex-rp";
+	constexpr wchar_t k_directory_name[] = L"universal_mp";
 	constexpr wchar_t k_file_name[] = L"launcher.json";
 #ifdef MP_LAUNCHER_TEST_HOOKS
 	std::filesystem::path test_directory;

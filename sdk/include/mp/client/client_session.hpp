@@ -1,5 +1,6 @@
 #pragma once
 
+#include <mp/client/client_export.hpp>
 #include <mp/client/client_callbacks.hpp>
 #include <mp/client/entity_callbacks.hpp>
 #include <mp/client/resource_options.hpp>
@@ -11,7 +12,7 @@
 
 namespace mp {
 
-class ClientSession {
+class MP_CLIENT_API ClientSession {
 public:
     explicit ClientSession(ClientCallbacks callbacks = {}, PacketRegistry packets = {});
     ClientSession(ClientCallbacks callbacks, PacketRegistry packets, EntityCallbacks entities);

@@ -7,6 +7,14 @@ include(cmake/mp_configure.cmake)
 
 set(mp_sdk_include "${CMAKE_CURRENT_SOURCE_DIR}/sdk/include")
 
+if(WIN32)
+    if(CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "X86")
+        set(mp_windows_arch x86)
+    else()
+        set(mp_windows_arch x64)
+    endif()
+endif()
+
 add_subdirectory(core)
 add_subdirectory(client)
 if(WIN32)
@@ -15,7 +23,21 @@ if(WIN32)
 endif()
 add_subdirectory(server)
 add_subdirectory(sdk/examples)
-mp_stage_release(release_client "." mp_headless mp_game)
+if(WIN32 AND mp_windows_arch STREQUAL "x86")
+    mp_stage_release(release_client "x86" mp_headless mp_client mp_game)
+else()
+    mp_stage_release(release_client "." mp_headless mp_client mp_game)
+endif()
+if(WIN32)
+    set(mp_games_release "${PROJECT_SOURCE_DIR}/release/games")
+    add_custom_command(TARGET release_client POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${mp_games_release}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:mp_client>" "${mp_games_release}/$<TARGET_FILE_NAME:mp_client>"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:mp_game>" "${mp_games_release}/mp_game_${mp_windows_arch}.dll"
+        VERBATIM)
+endif()
 mp_stage_release(release_server "." server_dedicated)
 
 if(CMAKE_VS_MSBUILD_COMMAND AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
@@ -25,12 +47,6 @@ if(CMAKE_VS_MSBUILD_COMMAND AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64
         VERBATIM)
 endif()
 
-if(WIN32 AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "X86")
-    add_subdirectory(adapters/hotline_miami)
-endif()
-if(WIN32 AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
-    add_subdirectory(adapters/gta6)
-endif()
 if(BUILD_TESTING)
     add_subdirectory(tests)
 endif()

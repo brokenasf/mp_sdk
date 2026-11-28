@@ -9,7 +9,7 @@ export interface Settings {
 	allowSecondGame: boolean;
 }
 
-export type LaunchStage = "idle" | "downloading" | "starting" | "in_game";
+export type LaunchStage = "idle" | "downloading" | "starting" | "running";
 
 export type Incoming =
 	| ({ type: "settings" } & Settings)

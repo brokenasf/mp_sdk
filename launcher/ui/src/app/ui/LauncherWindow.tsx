@@ -2,7 +2,6 @@ import { useState } from "react";
 import { useSettingsStore } from "../../entities/settings/model/useSettingsStore.ts";
 import { SoonPage } from "../../pages/soon/ui/SoonPage.tsx";
 import { launcher } from "../../shared/api/requests.ts";
-import { Logo } from "../../shared/brand/logo.ts";
 import { useLang } from "../../shared/i18n/lang.tsx";
 import { Icon } from "../../shared/ui/Icon.tsx";
 import { ModalShell } from "../../shared/ui/ModalShell.tsx";
@@ -11,7 +10,7 @@ import { TitleBar } from "../../widgets/title-bar/ui/TitleBar.tsx";
 import { NicknameInput, validNickname } from "./GameSetup.tsx";
 import { TelegramNews } from "./TelegramNews.tsx";
 
-const selectedKey = "orvex.launcher.game";
+const selectedKey = "universal_mp.launcher.game";
 const field = "w-full min-w-0 border-0 bg-transparent p-0 text-[13px] font-bold text-cream";
 const smallButton = "shrink-0 rounded-md bg-raise px-3 py-2 text-xs font-bold enabled:hover:bg-pink disabled:opacity-40";
 
@@ -53,7 +52,7 @@ export function LauncherWindow() {
 				<main className="flex min-h-0 min-w-0 flex-1 flex-col bg-panel">
 					<section className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-6 py-7">
 						<header className="flex h-[68px] shrink-0 items-center gap-4 rounded-md bg-gradient-to-r from-wine-900 via-wine-950 to-panel px-5">
-							<Logo variant="mark" className="h-9" />
+							<Icon name="play" className="h-7 w-7 text-pink" />
 							<h1 className="flex-1 text-[14px] font-extrabold">{t.games}</h1>
 						<button type="button" className={smallButton} disabled={!canRefresh} onClick={launcher.refreshGames}>{t.refresh}</button>
 						</header>
@@ -80,7 +79,7 @@ export function LauncherWindow() {
 					</section>
 					<footer className="shrink-0 border-t border-line bg-panel px-6 py-4">
 						{launch !== "idle" && <p role="status" className="mb-2 text-xs font-semibold text-haze">
-							{launch === "in_game" && runningGames === 2 ? t.twoGames : t.launch[launch]}
+							{launch === "running" && runningGames === 2 ? t.twoGames : t.launch[launch]}
 						</p>}
 						<form className="flex items-center gap-3" onSubmit={(event) => {
 							event.preventDefault();

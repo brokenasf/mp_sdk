@@ -1,5 +1,0 @@
-{
-  "root": "resources",
-  "resources": ["gta6"],
-  "serverAdapter": "./mp_gta6_server_adapter.dll"
-}

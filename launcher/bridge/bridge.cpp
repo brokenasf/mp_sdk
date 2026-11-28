@@ -103,14 +103,14 @@ void c_bridge::send_settings()
 std::size_t c_bridge::running_games() const
 {
     return std::count_if(m_launches.begin(), m_launches.end(), [](const auto& slot) {
-        return slot.stage == game_launch::stage::in_game;
+        return slot.stage == game_launch::stage::running;
     });
 }
 
 bool c_bridge::launch_pending() const
 {
     return std::any_of(m_launches.begin(), m_launches.end(), [](const auto& slot) {
-        return slot.stage && slot.stage != game_launch::stage::in_game;
+        return slot.stage && slot.stage != game_launch::stage::running;
     });
 }
 
@@ -123,7 +123,7 @@ bool c_bridge::can_play() const
 void c_bridge::send_launch()
 {
     const auto running = running_games();
-    const char* stage = running ? "in_game" : "idle";
+    const char* stage = running ? "running" : "idle";
     for (const auto& slot : m_launches) {
         if (slot.stage == game_launch::stage::downloading) stage = "downloading";
         if (slot.stage == game_launch::stage::starting) stage = "starting";
@@ -260,7 +260,7 @@ void c_bridge::play(const game_launch::game& selected, const std::string& addres
                 m_window.post([this, stage, index] {
                     m_launches[index].stage = stage;
                     send_launch();
-                    if (stage == game_launch::stage::in_game && !m_settings.m_allow_second_game)
+                    if (stage == game_launch::stage::running && !m_settings.m_allow_second_game)
                         m_window.minimize();
                 });
             };

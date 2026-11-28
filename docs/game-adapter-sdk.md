@@ -10,7 +10,7 @@
 find_package(mp_sdk CONFIG REQUIRED)
 
 add_library(my_adapter MODULE adapter.cpp)
-target_include_directories(my_adapter PRIVATE "$<TARGET_PROPERTY:mp::client,INTERFACE_INCLUDE_DIRECTORIES>")
+target_link_libraries(my_adapter PRIVATE mp::client)
 
 add_executable(my_host main.cpp)
 target_link_libraries(my_host PRIVATE mp::client)
@@ -20,11 +20,15 @@ if(WIN32)
 endif()
 ```
 
-На Windows разместите `mp_game.dll` рядом с EXE при использовании нативного рантайма. [Интерфейсы Windows](windows-integration.md)
+При запуске через лаунчер клиентскую DLL и `mp_game.dll` доставляет лаунчер. Для самостоятельного хоста на Windows разместите `mp_client_x64.dll` или `mp_client_x86.dll` рядом с EXE. При использовании нативного рантайма там же разместите `mp_game.dll` той же архитектуры. [Интерфейсы Windows](windows-integration.md)
 
 ## Старт Windows из игры или мода
 
-Подключите `mp/adapter/windows_launch.hpp` и слинкуйте хост с `mp::client`. В точке входа игры вызовите `mp::parse_adapter_launch(argc, argv)`. Передайте полученный `module` в `AdapterClient::load`, а адрес, порт и ник — в `connect`. Из `ClientCallbacks::connected` вызовите `signal_ready()` и обработайте его результат. Прямой запуск без имени события также поддерживается. Пример находится в `sdk/examples/game_adapter/main.cpp`.
+Пересоберите Windows-адаптеры с импортной библиотекой новой DLL клиента. Контракт события готовности удалён. Самостоятельный хост использует пять аргументов с учётом имени EXE.
+
+Подключите `mp/adapter/windows_launch.hpp` и слинкуйте игровой код с `mp::client`. Для запуска из лаунчера прочитайте адрес, порт и ник из окружения через `mp::read_adapter_connection()`. DLL запускает интеграцию внутри процесса после загрузки, проверяет поддерживаемую сборку и выполняет инициализацию вне `DllMain`. Адаптер владеет запуском сессии, тиком и остановкой. Для работы с памятью, сигнатурами, хуками и патчами используется публичный `mp::runtime`. [Контракт запуска](../launcher/docs/launch.md) · [Правила адаптеров](../game_mp_rules.md)
+
+Для самостоятельного Windows-хоста используйте `mp::parse_adapter_launch(argc, argv)`. Передайте полученный `module` в `AdapterClient::load`, а адрес, порт и ник — в `connect`. Пример находится в `sdk/examples/game_adapter/main.cpp`.
 
 `AdapterClient::connect` принимает числовой IPv4. Разрешите доменное имя заранее вне игрового потока, если его задаёт приложение.
 
@@ -51,4 +55,4 @@ python3 tests/sandbox_smoke.py build/macos --adapter build/macos/sdk/examples/ga
 python3 tests/sandbox_smoke.py build/macos --adapter build/macos/sdk/examples/game_adapter/mp_sandbox_adapter.so --input
 ```
 
-Сценарий Windows проверяет тот же хост через [лаунчер](../launcher/docs/launch.md#проверка-windows).
+На Windows [сценарий лаунчера](../launcher/docs/launch.md#проверка-windows) проверяет загрузку DLL в отдельный тестовый EXE и самостоятельно запускает клиентов Sandbox для проверки репликации.

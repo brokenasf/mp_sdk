@@ -22,18 +22,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 	if (argv && argc > 1 && std::wstring_view(argv.get()[1]) == L"--sdk-launch-test") {
 		using game_launch::test_cancellation;
 		auto cancel = test_cancellation::none;
-		if (argc == 7) {
-			const std::wstring_view option(argv.get()[6]);
+		if (argc == 8) {
+			const std::wstring_view option(argv.get()[7]);
 			if (option == L"--cancel-staging") cancel = test_cancellation::staging;
 			else if (option == L"--cancel-startup") cancel = test_cancellation::startup;
-			else if (option == L"--cancel-after-ready") cancel = test_cancellation::ready;
+			else if (option == L"--cancel-after-load") cancel = test_cancellation::loaded;
 			else return 2;
-		} else if (argc != 6) return 2;
+		} else if (argc != 7) return 2;
 		const auto port_text = text::to_utf8(argv.get()[5]);
 		unsigned port = 0;
 		const auto parsed = std::from_chars(port_text.data(), port_text.data() + port_text.size(), port);
 		if (parsed.ec != std::errc{} || parsed.ptr != port_text.data() + port_text.size()) return 2;
-		return game_launch::run_test(argv.get()[2], argv.get()[3], text::to_utf8(argv.get()[4]), port, cancel);
+		return game_launch::run_test(argv.get()[2], argv.get()[3], text::to_utf8(argv.get()[4]), port, text::to_utf8(argv.get()[6]), cancel);
 	}
 	std::filesystem::path fixture_catalog;
 	if (argv && argc > 1 && std::wstring_view(argv.get()[1]) == L"--sdk-launch-ui-test") {
@@ -50,7 +50,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 	SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 	std::unique_ptr<void, decltype(&CloseHandle)> instance_mutex(nullptr, CloseHandle);
 	if (fixture_catalog.empty()) {
-		instance_mutex.reset(CreateMutexW(nullptr, FALSE, L"Local\\OrvexRP.Launcher"));
+		instance_mutex.reset(CreateMutexW(nullptr, FALSE, L"Local\\universal_mp.Launcher"));
 		if (!instance_mutex) return 1;
 		if (GetLastError() == ERROR_ALREADY_EXISTS) {
 			if (const HWND window = FindWindowW(c_window::k_class_name, nullptr); window && IsWindowVisible(window)) {

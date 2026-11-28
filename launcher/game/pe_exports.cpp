@@ -1,13 +1,13 @@
 #include "game/pe_exports.hpp"
 
-#include <TlHelp32.h>
 #include <Psapi.h>
 
 #include <algorithm>
 #include <charconv>
 #include <cstddef>
 #include <cwchar>
-#include <fstream>
+#include <filesystem>
+#include <optional>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -17,7 +17,7 @@
 namespace {
 	constexpr std::size_t max_export_string = 4096;
 	constexpr std::size_t max_forwarders = 32;
-	constexpr unsigned snapshot_attempts = 8;
+	constexpr unsigned module_list_attempts = 8;
 	constexpr DWORD max_module_path_chars = 32768;
 
 	bool invalid_image()
@@ -31,27 +31,11 @@ namespace {
 		return offset <= extent && size <= extent - offset;
 	}
 
-	// One header/export parser serves both a file's raw layout and a target's loaded layout.
 	class image_t {
 	public:
-		explicit image_t(const std::filesystem::path& path) : m_file(path, std::ios::binary | std::ios::ate)
-		{
-			if (!m_file) {
-				SetLastError(ERROR_OPEN_FAILED);
-				return;
-			}
-			const auto size = m_file.tellg();
-			if (size < 0) {
-				SetLastError(ERROR_READ_FAULT);
-				return;
-			}
-			m_storage_size = static_cast<std::uint64_t>(size);
-			m_valid = initialize();
-		}
-
-		image_t(HANDLE process, const MODULEENTRY32W& module)
-			: m_process(process), m_base(reinterpret_cast<std::uintptr_t>(module.modBaseAddr)),
-			  m_storage_size(module.modBaseSize)
+		image_t(HANDLE process, const MODULEINFO& module)
+			: m_process(process), m_base(reinterpret_cast<std::uintptr_t>(module.lpBaseOfDll)),
+			  m_storage_size(module.SizeOfImage)
 		{
 			m_valid = initialize();
 		}
@@ -166,23 +150,14 @@ namespace {
 		{
 			if (!contains(m_storage_size, offset, size))
 				return invalid_image();
-			if (m_process) {
-				const auto address_limit = (std::numeric_limits<std::uintptr_t>::max)();
-				if (offset > address_limit - m_base || size > address_limit - (m_base + offset))
-					return invalid_image();
-				SIZE_T count = 0;
-				if (!ReadProcessMemory(m_process, reinterpret_cast<LPCVOID>(m_base + offset), destination, size, &count))
-					return false;
-				if (count != size) {
-					SetLastError(ERROR_PARTIAL_COPY);
-					return false;
-				}
-				return true;
-			}
-			m_file.seekg(static_cast<std::streamoff>(offset));
-			m_file.read(static_cast<char*>(destination), static_cast<std::streamsize>(size));
-			if (!m_file) {
-				SetLastError(ERROR_READ_FAULT);
+			const auto address_limit = (std::numeric_limits<std::uintptr_t>::max)();
+			if (offset > address_limit - m_base || size > address_limit - (m_base + offset))
+				return invalid_image();
+			SIZE_T count = 0;
+			if (!ReadProcessMemory(m_process, reinterpret_cast<LPCVOID>(m_base + offset), destination, size, &count))
+				return false;
+			if (count != size) {
+				SetLastError(ERROR_PARTIAL_COPY);
 				return false;
 			}
 			return true;
@@ -239,7 +214,7 @@ namespace {
 			const auto section_bytes = std::uint64_t(coff.NumberOfSections) * sizeof(IMAGE_SECTION_HEADER);
 			if (m_image_size == 0 || m_headers_size == 0 || m_headers_size > m_image_size
 				|| !contains(m_storage_size, 0, m_headers_size) || !contains(m_headers_size, section_table, section_bytes)
-				|| (m_process && m_image_size > m_storage_size))
+				|| m_image_size > m_storage_size)
 				return invalid_image();
 			m_sections.resize(coff.NumberOfSections);
 			if (!read_raw(section_table, m_sections.data(), static_cast<std::size_t>(section_bytes)))
@@ -247,9 +222,7 @@ namespace {
 			std::uint64_t previous_end = m_headers_size;
 			for (const auto& section : m_sections) {
 				const auto span = (std::max)(section.Misc.VirtualSize, section.SizeOfRawData);
-				if (section.VirtualAddress < previous_end || !contains(m_image_size, section.VirtualAddress, span)
-					|| (!m_process && section.SizeOfRawData && (section.PointerToRawData < m_headers_size
-						|| !contains(m_storage_size, section.PointerToRawData, section.SizeOfRawData))))
+				if (section.VirtualAddress < previous_end || !contains(m_image_size, section.VirtualAddress, span))
 					return invalid_image();
 				previous_end = std::uint64_t(section.VirtualAddress) + span;
 			}
@@ -265,9 +238,9 @@ namespace {
 				return true;
 			}
 			for (const auto& section : m_sections) {
-				const auto span = m_process ? (std::max)(section.Misc.VirtualSize, section.SizeOfRawData) : section.SizeOfRawData;
+				const auto span = (std::max)(section.Misc.VirtualSize, section.SizeOfRawData);
 				if (rva >= section.VirtualAddress && contains(span, rva - section.VirtualAddress, size)) {
-					offset = m_process ? rva : std::uint64_t(section.PointerToRawData) + rva - section.VirtualAddress;
+					offset = rva;
 					return contains(m_storage_size, offset, size);
 				}
 			}
@@ -296,7 +269,6 @@ namespace {
 			return invalid_image();
 		}
 
-		std::ifstream m_file;
 		HANDLE m_process = nullptr;
 		std::uintptr_t m_base = 0;
 		std::uint64_t m_storage_size = 0;
@@ -307,130 +279,94 @@ namespace {
 		bool m_valid = false;
 	};
 
-	bool find_module(DWORD process_id, const wchar_t* wanted, MODULEENTRY32W& result, HANDLE process = nullptr)
+	bool read_modules(HANDLE process, DWORD filter, std::vector<HMODULE>& modules)
 	{
-		if (process_id == 0 || !wanted || !*wanted) {
+		modules.resize(64);
+		for (unsigned attempt = 0; attempt < module_list_attempts; ++attempt) {
+			const auto capacity = static_cast<DWORD>(modules.size() * sizeof(HMODULE));
+			DWORD bytes = 0;
+			if (!K32EnumProcessModulesEx(process, modules.data(), capacity, &bytes, filter))
+				return false;
+			modules.resize(bytes / sizeof(HMODULE));
+			if (bytes <= capacity)
+				return true;
+		}
+		SetLastError(ERROR_BAD_LENGTH);
+		return false;
+	}
+
+	bool find_module(HANDLE process, const wchar_t* wanted, MODULEINFO& result)
+	{
+		if (!process || !wanted || !*wanted) {
 			SetLastError(ERROR_INVALID_PARAMETER);
 			return false;
 		}
-		HANDLE query = process ? process : OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, process_id);
-		if (!query)
-			return false;
+
 #ifdef _WIN64
-		// Keep both module snapshot flags: some WOW64 environments expose the
-		// target's modules through SNAPMODULE. Check the image machine as well so
-		// a native support DLL with the same basename cannot be selected instead.
 		BOOL wow64 = FALSE;
-		const BOOL queried = IsWow64Process(query, &wow64);
-		const DWORD query_error = queried ? ERROR_SUCCESS : GetLastError();
-		if (!queried) {
-			if (!process)
-				CloseHandle(query);
-			SetLastError(query_error);
+		if (!IsWow64Process(process, &wow64))
 			return false;
-		}
-		const WORD expected_machine = wow64 ? IMAGE_FILE_MACHINE_I386 : IMAGE_FILE_MACHINE_AMD64;
+		// Request the guest module list in WOW64, where native support DLLs can
+		// share a basename with the 32-bit modules used by the game.
+		const DWORD filter = wow64 ? LIST_MODULES_32BIT : LIST_MODULES_64BIT;
+		const WORD machine = wow64 ? IMAGE_FILE_MACHINE_I386 : IMAGE_FILE_MACHINE_AMD64;
+#else
+		constexpr DWORD filter = LIST_MODULES_DEFAULT;
+		constexpr WORD machine = IMAGE_FILE_MACHINE_I386;
 #endif
-		HANDLE snapshot = INVALID_HANDLE_VALUE;
-		for (unsigned attempt = 0; attempt < snapshot_attempts; ++attempt) {
-			snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, process_id);
-			if (snapshot != INVALID_HANDLE_VALUE || GetLastError() != ERROR_BAD_LENGTH)
-				break;
-		}
-		if (snapshot == INVALID_HANDLE_VALUE) {
-			const DWORD error = GetLastError();
-			if (!process)
-				CloseHandle(query);
-			SetLastError(error);
+		std::vector<HMODULE> modules;
+		if (!read_modules(process, filter, modules))
 			return false;
-		}
+
 		const std::filesystem::path wanted_path(wanted);
 		const bool full_path = wanted_path.has_parent_path();
 		const auto normalized = wanted_path.lexically_normal().wstring();
-		const bool query_path = full_path || std::any_of(normalized.begin(), normalized.end(), [](wchar_t value) { return value > 127; });
-		std::vector<wchar_t> path_buffer(query_path ? max_module_path_chars : 0);
-		MODULEENTRY32W entry{};
-		entry.dwSize = sizeof(entry);
-		bool found = false;
+		std::vector<wchar_t> path_buffer(max_module_path_chars);
 		DWORD error = ERROR_MOD_NOT_FOUND;
-		if (Module32FirstW(snapshot, &entry)) {
-			do {
-				std::wstring candidate(entry.szModule);
-				if (query_path) {
-					// Toolhelp's module/path strings can lose characters through an ANSI
-					// conversion. Query the target loader's Unicode path independently.
-					const DWORD length = K32GetModuleFileNameExW(query, entry.hModule, path_buffer.data(), static_cast<DWORD>(path_buffer.size()));
-					if (length == 0 || length >= path_buffer.size() - 1) {
-						error = length == 0 ? GetLastError() : ERROR_INSUFFICIENT_BUFFER;
-						continue;
-					}
-					const auto path = std::filesystem::path(std::wstring(path_buffer.data(), length)).lexically_normal();
-					candidate = full_path ? path.wstring() : path.filename().wstring();
-				}
-				if (_wcsicmp(candidate.c_str(), normalized.c_str()) == 0) {
-#ifdef _WIN64
-					image_t image(query, entry);
-					if (!image.valid()) {
-						error = GetLastError();
-						continue;
-					}
-					if (image.machine() != expected_machine)
-						continue;
-#endif
-					result = entry;
-					found = true;
-					break;
-				}
-			} while (Module32NextW(snapshot, &entry));
-			if (!found && GetLastError() != ERROR_NO_MORE_FILES)
+		for (const auto module : modules) {
+			const DWORD length = full_path
+				? K32GetModuleFileNameExW(process, module, path_buffer.data(), max_module_path_chars)
+				: K32GetModuleBaseNameW(process, module, path_buffer.data(), max_module_path_chars);
+			if (!length || length >= max_module_path_chars - 1)
+				continue;
+
+			std::wstring candidate(path_buffer.data(), length);
+			if (full_path)
+				candidate = std::filesystem::path(candidate).lexically_normal().wstring();
+			if (_wcsicmp(candidate.c_str(), normalized.c_str()) != 0)
+				continue;
+
+			MODULEINFO info{};
+			if (!K32GetModuleInformation(process, module, &info, sizeof(info))) {
 				error = GetLastError();
+				continue;
+			}
+			image_t image(process, info);
+			if (!image.valid()) {
+				error = GetLastError();
+				continue;
+			}
+			if (image.machine() != machine)
+				continue;
+
+			result = info;
+			SetLastError(ERROR_SUCCESS);
+			return true;
 		}
-		else
-			error = GetLastError();
-		CloseHandle(snapshot);
-		if (!process)
-			CloseHandle(query);
-		SetLastError(found ? ERROR_SUCCESS : error);
-		return found;
+		SetLastError(error);
+		return false;
 	}
 }
 
-std::optional<std::uint32_t> game_process::pe::disk_export_rva(const std::filesystem::path& path, const char* name)
+std::uintptr_t game_process::pe::remote_module(HANDLE process, const wchar_t* module_or_path)
 {
-	if (path.empty() || !name || !*name) {
-		SetLastError(ERROR_INVALID_PARAMETER);
-		return std::nullopt;
-	}
-	image_t image(path);
-	if (!image.valid())
-		return std::nullopt;
-	const auto rva = image.export_rva(name);
-	if (rva && image.forwarded(*rva)) {
-		// The caller needs an RVA in this image, never a pointer to a forwarder string.
-		SetLastError(ERROR_NOT_SUPPORTED);
-		return std::nullopt;
-	}
-	if (rva)
-		SetLastError(ERROR_SUCCESS);
-	return rva;
+	MODULEINFO info{};
+	return find_module(process, module_or_path, info) ? reinterpret_cast<std::uintptr_t>(info.lpBaseOfDll) : 0;
 }
 
-std::uintptr_t game_process::pe::remote_module(DWORD process_id, const wchar_t* module_or_path)
+std::uintptr_t game_process::pe::remote_export(HANDLE process, const wchar_t* module, const char* name)
 {
-	MODULEENTRY32W entry{};
-	return find_module(process_id, module_or_path, entry) ? reinterpret_cast<std::uintptr_t>(entry.modBaseAddr) : 0;
-}
-
-std::uintptr_t game_process::pe::remote_export(HANDLE process, DWORD process_id, const wchar_t* module, const char* name)
-{
-	if (!process || !module || !*module || !name || !*name || process_id == 0) {
-		SetLastError(ERROR_INVALID_PARAMETER);
-		return 0;
-	}
-	const DWORD actual_pid = GetProcessId(process);
-	if (actual_pid == 0)
-		return 0;
-	if (actual_pid != process_id) {
+	if (!process || !module || !*module || !name || !*name) {
 		SetLastError(ERROR_INVALID_PARAMETER);
 		return 0;
 	}
@@ -439,8 +375,8 @@ std::uintptr_t game_process::pe::remote_export(HANDLE process, DWORD process_id,
 	std::vector<std::pair<std::uintptr_t, std::string>> visited;
 	WORD machine = 0;
 	for (std::size_t depth = 0; depth < max_forwarders; ++depth) {
-		MODULEENTRY32W entry{};
-		if (!find_module(process_id, current_module.c_str(), entry, process))
+		MODULEINFO entry{};
+		if (!find_module(process, current_module.c_str(), entry))
 			return 0;
 		image_t image(process, entry);
 		if (!image.valid())

@@ -261,17 +261,25 @@ int main(int argc, char** argv)
     CHECK(sandbox::key_name(VK_CONTROL, extended) == "RightControl");
     CHECK(sandbox::key_name(VK_F24, 0) == "F24");
     CHECK(sandbox::key_name(VK_MEDIA_PLAY_PAUSE, 0) == "VK_B3");
-    const wchar_t* launch[] = {L"game.exe", L"adapter file.dll", L"127.0.0.1", L"12345", L"Player",
-                               L"--ready-event", L"Local\\mp-adapter-ready-test"};
-    const auto parsed = mp::parse_adapter_launch(7, launch);
+    const wchar_t* launch[] = {L"game.exe", L"adapter file.dll", L"127.0.0.1", L"12345", L"Player"};
+    const auto parsed = mp::parse_adapter_launch(5, launch);
     CHECK(parsed && parsed->address == "127.0.0.1" && parsed->port == 12345 && parsed->nickname == "Player");
     CHECK(parsed->module.is_absolute() && parsed->module.filename() == L"adapter file.dll");
-    CHECK(mp::parse_adapter_launch(5, launch)->signal_ready());
     launch[2] = L"localhost";
-    CHECK(!mp::parse_adapter_launch(7, launch));
-    launch[2] = L"127.0.0.1";
-    launch[6] = L"Local\\unrelated";
-    CHECK(!mp::parse_adapter_launch(7, launch));
+    CHECK(!mp::parse_adapter_launch(5, launch));
+
+    CHECK(SetEnvironmentVariableW(mp::adapter_address_env, L"127.0.0.1"));
+    CHECK(SetEnvironmentVariableW(mp::adapter_port_env, L"65535"));
+    CHECK(SetEnvironmentVariableW(mp::adapter_nickname_env, L"Player Two"));
+    const auto connection = mp::read_adapter_connection();
+    CHECK(connection && connection->address == "127.0.0.1" && connection->port == 65535 &&
+          connection->nickname == "Player Two");
+    CHECK(SetEnvironmentVariableW(mp::adapter_port_env, L"65536"));
+    CHECK(!mp::read_adapter_connection());
+    CHECK(SetEnvironmentVariableW(mp::adapter_address_env, nullptr));
+    CHECK(SetEnvironmentVariableW(mp::adapter_port_env, nullptr));
+    CHECK(SetEnvironmentVariableW(mp::adapter_nickname_env, nullptr));
+    CHECK(!mp::read_adapter_connection());
 #endif
     CHECK(argc == 8);
     mp::AdapterClient client;

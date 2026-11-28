@@ -39,7 +39,7 @@ std::filesystem::path resource_cache()
 }
 
 int run(const std::filesystem::path& module, const std::string& address, uint16_t port,
-        const std::string& nickname, const std::function<bool()>& ready)
+        const std::string& nickname)
 {
     using Clock = std::chrono::steady_clock;
     using namespace std::chrono_literals;
@@ -48,7 +48,6 @@ int run(const std::filesystem::path& module, const std::string& address, uint16_
     callbacks.connected = [&](const mp::SessionInfo& session) {
         joined = true;
         std::cout << "connected as " << session.player << std::endl;
-        if (ready && !ready()) failed = true;
     };
     callbacks.error = [&](mp::Error error) {
         failed = true;
@@ -123,14 +122,13 @@ int wmain(int argc, wchar_t** argv)
 {
     const auto launch = mp::parse_adapter_launch(argc, argv);
     if (!launch) return 2;
-    return run(launch->module, launch->address, launch->port, launch->nickname,
-               [&] { return launch->signal_ready(); });
+    return run(launch->module, launch->address, launch->port, launch->nickname);
 }
 #else
 int main(int argc, char** argv)
 {
     uint16_t port{};
     if (argc != 5 || !parse_port(argv[3], port)) return 2;
-    return run(argv[1], argv[2], port, argv[4], {});
+    return run(argv[1], argv[2], port, argv[4]);
 }
 #endif

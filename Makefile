@@ -16,6 +16,9 @@ include $(adapter_makefiles)
 
 make_targets := all configure client server launcher test build-adapter
 ifneq ($(filter build-adapter,$(MAKECMDGOALS)),)
+ifeq ($(adapter_names),)
+$(error No adapters registered in adapters/*/build.mk)
+endif
 adapter_args := $(filter-out $(make_targets),$(MAKECMDGOALS))
 ADAPTER ?= $(adapter_args)
 ifneq ($(words $(ADAPTER)),1)
@@ -44,6 +47,9 @@ configure:
 
 client: configure
 	cmake --build "$(BUILD_DIR)" --config Release --parallel --target release_client
+ifeq ($(OS):$(PRESET),Windows_NT:windows)
+	$(MAKE) PRESET=windows-x86 BUILD_DIR=build/windows-x86 client
+endif
 
 server: configure
 	cmake --build "$(BUILD_DIR)" --config Release --parallel --target release_server

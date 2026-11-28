@@ -44,7 +44,7 @@ bool protocol_handler::register_scheme(const std::filesystem::path& launcher_exe
 		launcher_log::error("RegCreateKeyExW(orvex)");
 		return false;
 	}
-	bool ok = write_value(scheme_key, nullptr, L"URL:Orvex RP");
+	bool ok = write_value(scheme_key, nullptr, L"URL:universal_mp");
 	ok = write_value(scheme_key, L"URL Protocol", L"") && ok;
 	RegCloseKey(scheme_key);
 

@@ -62,6 +62,7 @@ endforeach()
 add_executable(mp_adapter_tests adapter.cpp)
 mp_configure(mp_adapter_tests)
 target_link_libraries(mp_adapter_tests PRIVATE mp::client mp::server Threads::Threads)
+mp_copy_client_dll(mp_adapter_tests mp_loopback_tests mp_load mp_protocol_tests)
 if(WIN32)
     target_link_libraries(mp_adapter_tests PRIVATE mp::chat_opengl opengl32 gdi32)
 endif()
@@ -69,6 +70,12 @@ add_test(NAME sdk_adapter COMMAND mp_adapter_tests ${adapter_fixtures} "$<TARGET
 set_tests_properties(sdk_adapter PROPERTIES TIMEOUT 30)
 
 if(WIN32)
+    add_executable(mp_launcher_fixture launcher_fixture.cpp)
+    mp_configure(mp_launcher_fixture)
+    add_library(mp_launcher_adapter_fixture MODULE launcher_adapter_fixture.cpp)
+    mp_configure(mp_launcher_adapter_fixture)
+    target_link_libraries(mp_launcher_adapter_fixture PRIVATE mp::client)
+
     add_executable(mp_patch_rollback_tests patch_rollback.cpp
         "${PROJECT_SOURCE_DIR}/core/src/memory/windows/patch.cpp")
     mp_configure(mp_patch_rollback_tests)

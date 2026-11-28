@@ -3,7 +3,7 @@
 #include <mp/shared/types/limits.hpp>
 
 #include <charconv>
-#include <string_view>
+#include <utility>
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -21,47 +21,57 @@ std::string utf8(const wchar_t* value)
     return result;
 }
 
+std::wstring read_environment(const wchar_t* name)
+{
+    const auto size = GetEnvironmentVariableW(name, nullptr, 0);
+    if (!size) return {};
+    std::wstring value(size, L'\0');
+    const auto length = GetEnvironmentVariableW(name, value.data(), size);
+    if (!length || length >= size) return {};
+    value.resize(length);
+    return value;
 }
 
-bool AdapterLaunch::signal_ready() const noexcept
+std::optional<AdapterConnection> parse_connection(const wchar_t* address, const wchar_t* port,
+                                                   const wchar_t* nickname)
 {
-    if (ready_event.empty()) return true;
-    const auto event = OpenEventW(EVENT_MODIFY_STATE, FALSE, ready_event.c_str());
-    if (!event) return false;
-    const bool signaled = SetEvent(event) != 0;
-    CloseHandle(event);
-    return signaled;
+    AdapterConnection connection;
+    connection.address = utf8(address);
+    connection.nickname = utf8(nickname);
+    if (!is_ipv4_address(connection.address) || connection.nickname.empty() ||
+        connection.nickname.size() > max_nickname_bytes) return std::nullopt;
+
+    const auto value = utf8(port);
+    const auto end = value.data() + value.size();
+    const auto parsed = std::from_chars(value.data(), end, connection.port);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || !connection.port) return std::nullopt;
+    return connection;
+}
+
+}
+
+std::optional<AdapterConnection> read_adapter_connection()
+{
+    const auto address = read_environment(adapter_address_env);
+    const auto port = read_environment(adapter_port_env);
+    const auto nickname = read_environment(adapter_nickname_env);
+    return parse_connection(address.c_str(), port.c_str(), nickname.c_str());
 }
 
 std::optional<AdapterLaunch> parse_adapter_launch(int argc, const wchar_t* const* argv)
 {
-    if (!argv || (argc != 5 && argc != 7)) return std::nullopt;
+    if (!argv || argc != 5) return std::nullopt;
     for (int index = 1; index < argc; ++index)
         if (!argv[index] || !*argv[index]) return std::nullopt;
 
-    AdapterLaunch launch;
-    launch.address = utf8(argv[2]);
-    launch.nickname = utf8(argv[4]);
-    if (!is_ipv4_address(launch.address) || launch.nickname.empty() || launch.nickname.size() > max_nickname_bytes)
-        return std::nullopt;
-
-    const auto port = utf8(argv[3]);
-    const auto end = port.data() + port.size();
-    const auto parsed = std::from_chars(port.data(), end, launch.port);
-    if (parsed.ec != std::errc{} || parsed.ptr != end || !launch.port) return std::nullopt;
+    auto connection = parse_connection(argv[2], argv[3], argv[4]);
+    if (!connection) return std::nullopt;
 
     std::error_code path_error;
-    launch.module = std::filesystem::absolute(argv[1], path_error);
-    if (path_error || !launch.module.is_absolute()) return std::nullopt;
-
-    if (argc == 7) {
-        const std::wstring_view event(argv[6]);
-        constexpr std::wstring_view prefix = adapter_ready_event_prefix;
-        if (std::wstring_view(argv[5]) != L"--ready-event" || event.size() <= prefix.size() ||
-            event.size() > 128 || event.substr(0, prefix.size()) != prefix) return std::nullopt;
-        launch.ready_event = event;
-    }
-    return launch;
+    auto module = std::filesystem::absolute(argv[1], path_error);
+    if (path_error || !module.is_absolute()) return std::nullopt;
+    return AdapterLaunch{std::move(module), std::move(connection->address), connection->port,
+                         std::move(connection->nickname)};
 }
 
 }

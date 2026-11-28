@@ -1,7 +1,1 @@
-[
-  {
-    "name": "Hotline Miami GL",
-    "adapter": "hotline_miami/mp_hotline_miami_adapter.dll",
-    "launch": "inject"
-  }
-]
+[]

@@ -99,7 +99,7 @@ namespace download {
 	class source {
 	public:
 		explicit source(const std::string& url, int manifest_timeout_ms = 0)
-			: session{ WinHttpOpen(L"OrvexRP Launcher/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+			: session{ WinHttpOpen(L"universal_mp Launcher/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
 				WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC) },
 			  manifest_timeout_ms(manifest_timeout_ms)
 		{

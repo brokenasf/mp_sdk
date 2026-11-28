@@ -5,6 +5,7 @@
 - [Подключение DLL, хуков, оверлея и сетевых сессий](docs/windows-integration.md)
 - [Контракт Game Adapter SDK](docs/game-adapter-sdk.md)
 - [Правила разработки](RULES.md)
+- [Правила игровых адаптеров](game_mp_rules.md)
 - [Дорожная карта SDK](docs/ROADMAP.md)
 - [C++ SDK игрового мира и Sandbox](docs/world-sdk.md)
 - [Lua SDK, расширения сервера и ресурсы](docs/scripting-sdk.md)
@@ -27,12 +28,13 @@ make test
 
 ```powershell
 make launcher
-make build-adapter hotline_miami
 ```
 
-Клиент, сервер и лаунчер на Windows выходят в корневой `release/` как `mp_headless.exe`, `server_dedicated.exe` и `launcher.exe`. DLL рантайма лежит рядом с клиентом. Команда адаптера выбирает его пресет и помещает DLL в `release/adapters/hotline_miami/`.
+На Windows один `make client` собирает обе архитектуры. В `release/games/` появятся `mp_client_x64.dll`, `mp_client_x86.dll`, `mp_game_x64.dll` и `mp_game_x86.dll`. Публикуйте эти файлы в `games/` рядом с `catalog.json`. Лаунчер скачивает только комплект выбранного EXE. [Формат поставки](launcher/docs/launch.md)
 
-Make выбирает пресет клиента и сервера по текущей ОС. Промежуточные файлы CMake остаются в `build/macos`, `build/linux` или `build/windows`. Локальные аргументы конфигурации можно передать через `CMAKE_ARGS`.
+Windows x64-клиент, сервер и лаунчер выходят в корневой `release/` как `mp_headless.exe`, `server_dedicated.exe` и `launcher.exe`. Клиент x86 и его локальные DLL находятся в `release/x86/`. Каталог репозитория пуст. Sandbox остаётся примером SDK и собирается вместе с тестами. Адаптеры, зарегистрированные в сборке, используют `make build-adapter <game>`.
+
+Make выбирает пресет клиента и сервера по текущей ОС. Промежуточные файлы CMake остаются в `build/macos`, `build/linux`, `build/windows` или `build/windows-x86`. Локальные аргументы конфигурации можно передать через `CMAKE_ARGS`.
 
 ## Сборка Windows x64
 
@@ -45,4 +47,4 @@ ctest --preset windows
 cmake --install build/windows --config Release --prefix install
 ```
 
-В `install/` будут `bin/mp_game.dll`, `lib/mp_game.lib` и заголовки в `include/`. Пакет CMake подключается через `find_package(mp_sdk CONFIG REQUIRED)`. Манифест vcpkg сохраняет baseline исходного проекта. nlohmann-json входит в основные зависимости SDK.
+В `install/` будут `bin/mp_client_x64.dll`, `bin/mp_game.dll`, их импортные библиотеки в `lib/` и заголовки в `include/`. Пакет CMake подключается через `find_package(mp_sdk CONFIG REQUIRED)`. Манифест vcpkg сохраняет baseline исходного проекта. nlohmann-json входит в основные зависимости SDK.

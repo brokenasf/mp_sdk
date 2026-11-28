@@ -1,3 +1,16 @@
+# Existing Windows build trees can cache packages from the former DLL triplet.
+if(WIN32 AND VCPKG_TARGET_TRIPLET STREQUAL "${mp_windows_arch}-windows-static-md")
+    get_cmake_property(mp_cached_dependencies CACHE_VARIABLES)
+    foreach(dependency IN LISTS mp_cached_dependencies)
+        if(dependency MATCHES "^((unofficial-enet|unofficial-lua-cpp|nlohmann_json|sol2|OpenSSL)_DIR|_?OPENSSL_|LIB_EAY|SSL_EAY)")
+            file(TO_CMAKE_PATH "${${dependency}}" dependency_path)
+            if(dependency_path MATCHES "/${mp_windows_arch}-windows(/|$)")
+                unset("${dependency}" CACHE)
+            endif()
+        endif()
+    endforeach()
+endif()
+
 find_package(unofficial-enet CONFIG REQUIRED)
 find_package(Threads REQUIRED)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
@@ -55,7 +68,7 @@ target_link_libraries(mp_shared PRIVATE unofficial::enet::enet
 if(WIN32)
     target_link_libraries(mp_shared PRIVATE ws2_32 winmm)
 endif()
-set_target_properties(mp_shared PROPERTIES EXPORT_NAME shared)
+set_target_properties(mp_shared PROPERTIES EXPORT_NAME shared POSITION_INDEPENDENT_CODE ON)
 install(TARGETS mp_shared EXPORT mp_sdk_targets ARCHIVE DESTINATION lib)
 install(DIRECTORY "${mp_sdk_include}/mp/shared/" DESTINATION include/mp/shared)
 

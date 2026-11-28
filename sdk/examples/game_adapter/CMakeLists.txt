@@ -6,6 +6,7 @@ set_target_properties(mp_sandbox_adapter PROPERTIES PREFIX "" CXX_VISIBILITY_PRE
 add_executable(mp_adapter_sandbox main.cpp)
 target_compile_features(mp_adapter_sandbox PRIVATE cxx_std_17)
 target_link_libraries(mp_adapter_sandbox PRIVATE mp::client Threads::Threads)
+mp_copy_client_dll(mp_adapter_sandbox)
 
 if(WIN32)
     target_link_libraries(mp_adapter_sandbox PRIVATE mp::chat_dx11 d3d11)

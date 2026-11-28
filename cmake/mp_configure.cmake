@@ -29,3 +29,20 @@ function(mp_stage_release target destination)
         endforeach()
     endif()
 endfunction()
+
+# Windows starts example and test executables from their own build directories.
+function(mp_copy_client_dll target)
+    if(NOT WIN32)
+        return()
+    endif()
+    add_custom_target(${target}_client_dll
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:${target}>"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:mp_client>" "$<TARGET_FILE_DIR:${target}>"
+        DEPENDS mp_client
+        VERBATIM)
+    add_dependencies(${target} ${target}_client_dll)
+    foreach(consumer IN LISTS ARGN)
+        add_dependencies(${consumer} ${target}_client_dll)
+    endforeach()
+endfunction()
