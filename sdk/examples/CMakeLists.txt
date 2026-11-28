@@ -1,0 +1,28 @@
+find_package(Threads REQUIRED)
+
+add_executable(mp_headless headless_client/main.cpp)
+mp_configure(mp_headless)
+target_link_libraries(mp_headless PRIVATE mp::client Threads::Threads)
+
+add_executable(mp_custom_dedicated custom_packet/dedicated.cpp)
+mp_configure(mp_custom_dedicated)
+target_link_libraries(mp_custom_dedicated PRIVATE mp_dedicated_console)
+
+add_executable(mp_custom_client custom_packet/client.cpp)
+mp_configure(mp_custom_client)
+target_link_libraries(mp_custom_client PRIVATE mp::client Threads::Threads)
+
+add_library(mp_runtime_bridge_example OBJECT headless_client/runtime_bridge.cpp)
+mp_configure(mp_runtime_bridge_example)
+target_link_libraries(mp_runtime_bridge_example PRIVATE mp_game mp::client)
+
+if(BUILD_TESTING AND WIN32)
+    add_executable(mp_game_smoke windows_smoke.cpp)
+    mp_configure(mp_game_smoke)
+    target_compile_definitions(mp_game_smoke PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_link_libraries(mp_game_smoke PRIVATE mp::runtime d3d11 dxgi)
+    add_custom_command(TARGET mp_game_smoke POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:mp_game>" "$<TARGET_FILE_DIR:mp_game_smoke>")
+    add_test(NAME runtime_smoke COMMAND mp_game_smoke)
+endif()

@@ -1,0 +1,258 @@
+#include "server_session_impl.hpp"
+#include "protocol/custom.hpp"
+#include "protocol/message_codec.hpp"
+#include "protocol/messages/chat.hpp"
+#include "protocol/messages/chat_request.hpp"
+#include "protocol/messages/hello.hpp"
+#include "protocol/messages/rejection.hpp"
+#include "protocol/messages/welcome.hpp"
+#include "protocol/validation.hpp"
+
+#include <algorithm>
+#include <utility>
+
+namespace mp {
+namespace {
+
+using namespace std::chrono_literals;
+constexpr auto tick_period = std::chrono::milliseconds(1000 / tick_hz);
+constexpr std::size_t chats_per_second = 20;
+
+std::size_t index(wire::Channel channel) { return static_cast<std::size_t>(channel); }
+std::size_t index(Error error) { return static_cast<std::size_t>(error); }
+
+bool allowed_text(std::string_view text)
+{
+    return !text.empty() && std::none_of(text.begin(), text.end(), [](unsigned char byte) {
+        return byte < 32 || byte == 127;
+    }) && text.find_first_not_of(' ') != std::string_view::npos;
+}
+
+}
+
+ServerSession::Impl::Impl(ServerConfig config, std::unique_ptr<ServerRules> rules, PacketRegistry packets)
+    : config(std::move(config)), rules(rules ? std::move(rules) : std::make_unique<ServerRules>()),
+      packets(std::move(packets)) {}
+
+bool ServerSession::Impl::send(ServerPlayer& player, wire::Channel channel, const PacketWriter& packet)
+{
+    switch (transport.send(player.peer, channel, packet)) {
+    case EnetTransport::Send::sent: {
+        auto& counters = metrics.channels[index(channel)];
+        ++counters.sent_packets;
+        counters.sent_bytes += packet.bytes().size();
+        return true;
+    }
+    case EnetTransport::Send::queue_full:
+        close(player, Error::slow_peer, false);
+        return false;
+    case EnetTransport::Send::failed:
+        return false;
+    }
+    return false;
+}
+
+void ServerSession::Impl::track_udp()
+{
+    const auto counters = transport.take_udp_bytes();
+    metrics.udp_sent_bytes += counters.first;
+    metrics.udp_received_bytes += counters.second;
+}
+
+void ServerSession::Impl::remove(PeerId peer)
+{
+    const auto found = peers.find(peer);
+    if (found == peers.end()) return;
+    if (found->second.info.id) players.erase(found->second.info.id);
+    peers.erase(found);
+    metrics.active_players = players.size();
+}
+
+void ServerSession::Impl::close(ServerPlayer& player, Error error, bool send_reason)
+{
+    if (player.closing) return;
+    player.closing = true;
+    ++metrics.rejections[index(error)];
+    if (send_reason) {
+        send(player, wire::Channel::control, wire::pack(wire::Rejection{error}));
+    }
+    transport.disconnect(player.peer, static_cast<std::uint32_t>(error), send_reason);
+    if (player.info.id) players.erase(player.info.id);
+    metrics.active_players = players.size();
+}
+
+void ServerSession::Impl::reject(ServerPlayer& player, Error error)
+{
+    ++metrics.rejections[index(error)];
+    send(player, wire::Channel::control, wire::pack(wire::Rejection{error}));
+}
+
+void ServerSession::Impl::invalid(ServerPlayer& player)
+{
+    if (++player.invalid_packets >= 8 || !player.info.id) close(player, Error::invalid_packet, true);
+    else ++metrics.rejections[index(Error::invalid_packet)];
+}
+
+void ServerSession::Impl::join(ServerPlayer& player, PacketReader& reader)
+{
+    wire::Hello message;
+    if (!wire::unpack(reader, message) || !allowed_text(message.nickname)) {
+        close(player, Error::invalid_nickname, true);
+        return;
+    }
+    if (message.version != protocol_version) {
+        close(player, Error::incompatible_protocol, true);
+        return;
+    }
+    if (players.size() >= config.capacity) {
+        close(player, Error::server_full, true);
+        return;
+    }
+    if (!rules->allow_join(message.nickname)) {
+        close(player, Error::denied, true);
+        return;
+    }
+
+    while (!next_player || players.count(next_player)) ++next_player;
+    const auto id = next_player++;
+    if (!send(player, wire::Channel::control, wire::pack(wire::Welcome{{id, config.capacity}}))) {
+        close(player, Error::transport, false);
+        return;
+    }
+
+    player.info = {id, std::move(message.nickname)};
+    player.visible.reserve(max_visible_players);
+    players.emplace(id, player.peer);
+    metrics.active_players = players.size();
+}
+
+void ServerSession::Impl::movement(ServerPlayer& player, PacketReader& reader, ServerClock::time_point now)
+{
+    wire::Movement message;
+    if (!wire::unpack(reader, message) || !wire::valid_state(message.state, config.position_limit)) {
+        invalid(player);
+        return;
+    }
+    if (player.last_sequence && !wire::newer(message.sequence, *player.last_sequence)) return;
+    if (!player.movement_limit.take(now)) {
+        ++metrics.rejections[index(Error::rate_limited)];
+        return;
+    }
+
+    player.last_sequence = message.sequence;
+    player.pending = message;
+}
+
+void ServerSession::Impl::chat(ServerPlayer& player, PacketReader& reader, ServerClock::time_point now)
+{
+    wire::ChatRequest request;
+    if (!wire::unpack(reader, request) || !allowed_text(request.text)) {
+        reject(player, Error::invalid_packet);
+        return;
+    }
+    while (!chat_times.empty() && now - chat_times.front() >= 1s) chat_times.pop_front();
+    if (now < player.next_chat || chat_times.size() >= chats_per_second) {
+        reject(player, Error::rate_limited);
+        return;
+    }
+    if (!rules->allow_chat(player.info, request.text)) {
+        reject(player, Error::denied);
+        return;
+    }
+
+    player.next_chat = now + 1s;
+    chat_times.push_back(now);
+    const auto message = wire::pack(wire::Chat{{player.info, std::move(request.text)}});
+    for (auto& entry : peers) {
+        auto& recipient = entry.second;
+        if (recipient.info.id && !recipient.closing) send(recipient, wire::Channel::chat, message);
+    }
+}
+
+void ServerSession::Impl::receive(ServerPlayer& player, const EnetTransport::Event& event, ServerClock::time_point now)
+{
+    if (player.closing || event.channel >= index(wire::Channel::count)) return;
+    auto& counters = metrics.channels[event.channel];
+    ++counters.received_packets;
+    counters.received_bytes += event.size;
+
+    if (!player.receive_limit.take(now)) {
+        close(player, Error::rate_limited, false);
+        return;
+    }
+
+    PacketReader reader(event.bytes.data(), event.size);
+    std::uint16_t id;
+    if (!reader.u16(id)) {
+        invalid(player);
+        return;
+    }
+    const auto channel = static_cast<wire::Channel>(event.channel);
+    const auto kind = static_cast<wire::Kind>(id);
+    if (!player.info.id) {
+        if (channel == wire::Channel::control && kind == wire::Kind::hello) join(player, reader);
+        else invalid(player);
+        return;
+    }
+
+    if (channel == wire::Channel::state && kind == wire::Kind::movement) {
+        movement(player, reader, now);
+    } else if (channel == wire::Channel::chat && kind == wire::Kind::chat_request) {
+        chat(player, reader, now);
+    } else if (channel != wire::Channel::control ||
+               !wire::dispatch_custom(packets, Direction::client_to_server, id, player.info.id, reader)) {
+        invalid(player);
+    }
+}
+
+void ServerSession::Impl::simulate(ServerClock::time_point now)
+{
+    const auto started = ServerClock::now();
+    const auto steps = (now - next_tick) / tick_period + 1;
+    next_tick += tick_period * steps;
+    sequence += static_cast<std::uint32_t>(steps);
+    metrics.tick_overruns += static_cast<std::uint64_t>(steps - 1);
+    for (auto& entry : peers) {
+        auto& player = entry.second;
+        if (player.closing) continue;
+        if (!player.info.id && now >= player.deadline) close(player, Error::timeout, true);
+        if (!player.pending) continue;
+        const auto elapsed = player.state ? std::chrono::duration_cast<std::chrono::milliseconds>(now - player.state_at)
+                                          : std::chrono::milliseconds{};
+        const auto& proposed = player.pending->state;
+        if (rules->allow_movement(player.info, player.state ? &*player.state : nullptr, proposed, elapsed)) {
+            player.state = proposed;
+            player.state_at = now;
+        } else {
+            ++metrics.rejections[index(Error::denied)];
+        }
+        player.pending.reset();
+    }
+    constexpr auto visibility_period = std::chrono::milliseconds(1000 / visibility_hz);
+    constexpr auto snapshot_period = std::chrono::milliseconds(1000 / snapshot_hz);
+    if (now >= next_visibility) {
+        next_visibility += visibility_period * ((now - next_visibility) / visibility_period + 1);
+        update_visibility();
+    }
+    if (now >= next_snapshot) {
+        next_snapshot += snapshot_period * ((now - next_snapshot) / snapshot_period + 1);
+        send_snapshots();
+    }
+
+    transport.flush();
+    ++metrics.ticks;
+    metrics.max_peer_queue_bytes = transport.max_queue_bytes();
+    metrics.peak_peer_queue_bytes = std::max(metrics.max_peer_queue_bytes, metrics.peak_peer_queue_bytes);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(ServerClock::now() - started);
+    metrics.last_tick_us = static_cast<std::uint64_t>(elapsed.count());
+    metrics.max_tick_us = std::max(metrics.last_tick_us, metrics.max_tick_us);
+    ++metrics.tick_ms_histogram[std::min<std::uint64_t>((metrics.last_tick_us + 999) / 1000, metrics.tick_ms_histogram.size() - 1)];
+}
+
+ServerPlayer* ServerSession::Impl::find(PlayerId id)
+{
+    const auto found = players.find(id);
+    return found == players.end() ? nullptr : &peers.at(found->second);
+}
+
+}

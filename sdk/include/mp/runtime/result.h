@@ -1,0 +1,23 @@
+#ifndef MP_SDK_RUNTIME_RESULT_H
+#define MP_SDK_RUNTIME_RESULT_H
+
+#include <stdint.h>
+
+typedef int32_t mp_result;
+enum {
+    MP_OK = 0,
+    MP_INVALID_ARGUMENT = 1,
+    MP_QUEUE_FULL = 2,
+    MP_PEER_UNKNOWN = 3,
+    MP_OUT_OF_MEMORY = 4,
+    MP_BUSY = 5,
+    MP_TRANSPORT_ERROR = 6,
+    MP_RUNTIME_ERROR = 7,
+    MP_HOOK_CLEANUP_ERROR = 8,
+    MP_SIGNATURE_NOT_FOUND = 9,
+    MP_SIGNATURE_AMBIGUOUS = 10,
+    MP_SIGNATURE_OUT_OF_RANGE = 11,
+    MP_WRONG_THREAD = 12
+};
+
+#endif

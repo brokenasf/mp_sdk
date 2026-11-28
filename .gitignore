@@ -1,6 +1,6 @@
 # Native builds, installed SDK and restored dependencies
 /build/
-/sdk/
+/install/
 /x64/
 /x86/
 /launcher/x64/
