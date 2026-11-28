@@ -17,7 +17,7 @@ const smallButton = "shrink-0 rounded-md bg-raise px-3 py-2 text-xs font-bold en
 
 export function LauncherWindow() {
 	const { t } = useLang();
-	const { settings, games, loading, launch, error } = useSettingsStore();
+	const { settings, games, loading, launch, runningGames, canPlay, canRefresh, error } = useSettingsStore();
 	const [page, setPage] = useState<Page>("play");
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [savedGame, setSavedGame] = useState(() => localStorage.getItem(selectedKey) ?? "");
@@ -29,7 +29,7 @@ export function LauncherWindow() {
 	const nickname = nicknameInput ?? savedNickname;
 	const address = addressInput ?? settings?.address ?? "127.0.0.1";
 	const port = portInput ?? String(settings?.port ?? 27020);
-	const busy = launch !== "idle";
+	const busy = !canPlay;
 	const executableFor = (name: string) => settings && Object.prototype.hasOwnProperty.call(settings.executables, name)
 		? settings.executables[name] : "";
 	const selectGame = (name: string) => {
@@ -55,7 +55,7 @@ export function LauncherWindow() {
 						<header className="flex h-[68px] shrink-0 items-center gap-4 rounded-md bg-gradient-to-r from-wine-900 via-wine-950 to-panel px-5">
 							<Logo variant="mark" className="h-9" />
 							<h1 className="flex-1 text-[14px] font-extrabold">{t.games}</h1>
-							<button type="button" className={smallButton} disabled={busy || loading} onClick={launcher.refreshGames}>{t.refresh}</button>
+						<button type="button" className={smallButton} disabled={!canRefresh} onClick={launcher.refreshGames}>{t.refresh}</button>
 						</header>
 						{!games.length && <p role="status" className="text-[13px] text-haze">{loading ? t.loading : t.empty}</p>}
 						<div className="grid grid-cols-2 gap-3 min-[960px]:grid-cols-3">
@@ -79,7 +79,9 @@ export function LauncherWindow() {
 						</div>
 					</section>
 					<footer className="shrink-0 border-t border-line bg-panel px-6 py-4">
-						{launch !== "idle" && <p role="status" className="mb-2 text-xs font-semibold text-haze">{t.launch[launch]}</p>}
+						{launch !== "idle" && <p role="status" className="mb-2 text-xs font-semibold text-haze">
+							{launch === "in_game" && runningGames === 2 ? t.twoGames : t.launch[launch]}
+						</p>}
 						<form className="flex items-center gap-3" onSubmit={(event) => {
 							event.preventDefault();
 							if (game && executableFor(game) && validNickname(nickname) && !busy)
@@ -97,7 +99,7 @@ export function LauncherWindow() {
 							</label>
 							<button type="submit" disabled={!game || !executableFor(game) || !validNickname(nickname) || busy}
 								className="h-12 w-36 shrink-0 rounded-md bg-raise text-[13px] font-extrabold uppercase enabled:hover:bg-pink disabled:opacity-40">
-								{t.play}
+								{runningGames === 1 && settings?.allowSecondGame ? t.playSecond : t.play}
 							</button>
 						</form>
 					</footer>
@@ -107,7 +109,14 @@ export function LauncherWindow() {
 			) : <SoonPage title={t.nav[page]} icon={page} />}
 			{settingsOpen && <ModalShell head={<h2 id="launcher-settings-title" className="text-[15px] font-bold">{t.nav.settings}</h2>}
 				sectionLabel={t.general} onClose={() => setSettingsOpen(false)} labelId="launcher-settings-title" closeLabel={t.window.close}>
-				<NicknameInput {...nicknameControl} />
+				<div className="flex flex-col gap-3">
+					<NicknameInput {...nicknameControl} />
+					<label className="flex cursor-pointer items-center gap-3 rounded-md bg-row px-3 py-3 text-[13px] font-semibold">
+						<input type="checkbox" className="h-4 w-4 shrink-0 accent-pink" checked={settings?.allowSecondGame ?? false}
+							disabled={!settings} onChange={(event) => launcher.allowSecondGame(event.target.checked)} />
+						{t.allowSecondGame}
+					</label>
+				</div>
 			</ModalShell>}
 			{error && (
 				<div role="alert" className="fixed bottom-24 right-5 z-40 flex max-w-sm items-center gap-3 rounded-lg border border-line bg-row p-4 text-[13px] text-cream">

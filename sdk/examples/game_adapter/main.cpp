@@ -13,6 +13,7 @@
 #    define NOMINMAX
 #  endif
 #  include <windows.h>
+#  include "dx11_chat.hpp"
 extern "C" {
 __declspec(dllexport) volatile uint8_t mp_sandbox_patch_fixture = 17;
 }
@@ -45,12 +46,21 @@ int run(const std::filesystem::path& module, const std::string& address, uint16_
     }
 #ifdef _WIN32
     if (mp_sandbox_patch_fixture != 23) return 3;
+    SandboxChat chat(adapter);
+    const bool graphical = GetEnvironmentVariableW(L"MP_SANDBOX_DX11_CHAT", nullptr, 0) != 0;
+    if (graphical && !chat.start()) return 5;
 #endif
     if (!adapter.connect(address, port, nickname)) return 4;
 
     const auto begin = Clock::now();
     auto previous = begin;
-    while (!finished && !failed && Clock::now() - begin < 16s) {
+    while (!finished && !failed &&
+#ifdef _WIN32
+           (graphical || Clock::now() - begin < 16s)) {
+        if (graphical && !chat.tick()) break;
+#else
+           Clock::now() - begin < 16s) {
+#endif
         const auto now = Clock::now();
         adapter.tick(static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(now - previous).count()));
         previous = now;

@@ -1,5 +1,6 @@
 # Native builds, installed SDK and restored dependencies
 /build/
+/release/
 /install/
 /x64/
 /x86/
@@ -8,6 +9,7 @@
 /launcher/**/[Oo]bj/
 /core/**/[Oo]bj/
 /adapters/**/[Oo]bj/
+/adapters/*/upload/
 /launcher/compat/samp/bin/
 vcpkg_installed/
 

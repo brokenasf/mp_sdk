@@ -7,3 +7,16 @@ function(mp_configure target)
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 endfunction()
+
+function(mp_stage_release target destination)
+    set(files)
+    foreach(binary IN LISTS ARGN)
+        list(APPEND files "$<TARGET_FILE:${binary}>")
+    endforeach()
+    set(output "${PROJECT_SOURCE_DIR}/release/${destination}")
+    add_custom_target(${target}
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${output}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${files} "${output}"
+        DEPENDS ${ARGN}
+        VERBATIM)
+endfunction()

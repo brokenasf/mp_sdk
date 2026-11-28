@@ -73,7 +73,11 @@ void protocol()
     apply_state_fields(reconstructed, changed, mask);
     CHECK(!changed_state_fields(reconstructed, changed));
 
-    roundtrip(ChatRequest{u8"Привет"});
+    roundtrip(ChatRequest{1, u8"Привет"});
+    roundtrip(ChatReply{{1, {}}});
+    roundtrip(ChatReply{{2, mp::Error::rate_limited}});
+    CHECK(pack(ChatRequest{0, "missing id"}).bytes().empty());
+    CHECK(pack(ChatRequest{1, "\t"}).bytes().empty());
     const mp::ChatMessage chat{{31, "player"}, "hello"};
     roundtrip(Chat{chat});
     roundtrip(Visibility{90, {7, 8}, {local, object}});

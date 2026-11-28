@@ -20,26 +20,45 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 	const std::unique_ptr<wchar_t*, decltype(&LocalFree)> argv(
 		CommandLineToArgvW(GetCommandLineW(), &argc), LocalFree);
 	if (argv && argc > 1 && std::wstring_view(argv.get()[1]) == L"--sdk-launch-test") {
-		const bool cancel_staging = argc == 7 && std::wstring_view(argv.get()[6]) == L"--cancel-staging";
-		if (argc != 6 && !cancel_staging) return 2;
+		using game_launch::test_cancellation;
+		auto cancel = test_cancellation::none;
+		if (argc == 7) {
+			const std::wstring_view option(argv.get()[6]);
+			if (option == L"--cancel-staging") cancel = test_cancellation::staging;
+			else if (option == L"--cancel-startup") cancel = test_cancellation::startup;
+			else if (option == L"--cancel-after-ready") cancel = test_cancellation::ready;
+			else return 2;
+		} else if (argc != 6) return 2;
 		const auto port_text = text::to_utf8(argv.get()[5]);
 		unsigned port = 0;
 		const auto parsed = std::from_chars(port_text.data(), port_text.data() + port_text.size(), port);
 		if (parsed.ec != std::errc{} || parsed.ptr != port_text.data() + port_text.size()) return 2;
-		return game_launch::run_test(argv.get()[2], argv.get()[3], text::to_utf8(argv.get()[4]), port, cancel_staging);
+		return game_launch::run_test(argv.get()[2], argv.get()[3], text::to_utf8(argv.get()[4]), port, cancel);
+	}
+	std::filesystem::path fixture_catalog;
+	if (argv && argc > 1 && std::wstring_view(argv.get()[1]) == L"--sdk-launch-ui-test") {
+#ifdef MP_LAUNCHER_TEST_HOOKS
+		if (argc != 3) return 2;
+		fixture_catalog = argv.get()[2];
+		if (!fixture_catalog.is_absolute()) return 2;
+		settings::set_test_data_directory(fixture_catalog.parent_path() / L"launcher-test");
+#else
+		return 2;
+#endif
 	}
 
 	SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-	const HANDLE instance_mutex = CreateMutexW(nullptr, FALSE, L"Local\\OrvexRP.Launcher");
-	if (!instance_mutex)
-		return 1;
-	if (GetLastError() == ERROR_ALREADY_EXISTS) {
-		if (const HWND window = FindWindowW(c_window::k_class_name, nullptr); window && IsWindowVisible(window)) {
-			ShowWindow(window, SW_RESTORE);
-			SetForegroundWindow(window);
+	std::unique_ptr<void, decltype(&CloseHandle)> instance_mutex(nullptr, CloseHandle);
+	if (fixture_catalog.empty()) {
+		instance_mutex.reset(CreateMutexW(nullptr, FALSE, L"Local\\OrvexRP.Launcher"));
+		if (!instance_mutex) return 1;
+		if (GetLastError() == ERROR_ALREADY_EXISTS) {
+			if (const HWND window = FindWindowW(c_window::k_class_name, nullptr); window && IsWindowVisible(window)) {
+				ShowWindow(window, SW_RESTORE);
+				SetForegroundWindow(window);
+			}
+			return 0;
 		}
-		CloseHandle(instance_mutex);
-		return 0;
 	}
 	launcher_log::open();
 	launcher_log::write("INFO", "Launcher started.");
@@ -53,7 +72,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 
 	c_window window;
 	c_webview_host webview;
-	c_bridge bridge(window, webview, std::move(values));
+	c_bridge bridge(window, webview, std::move(values), std::move(fixture_catalog));
 	if (!window.create(instance)) {
 		CoUninitialize();
 		return 1;
@@ -67,9 +86,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 		DispatchMessageW(&message);
 	}
 
-	bridge.finish_launch_on_close();
+	bridge.shutdown();
+	webview.close();
 	launcher_log::write("INFO", "Launcher closed.");
 	CoUninitialize();
-	// Worker threads (Telegram download) may still post to the window: end the process here.
-	ExitProcess(static_cast<UINT>(message.wParam));
+	return static_cast<int>(message.wParam);
 }

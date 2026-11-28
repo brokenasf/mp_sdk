@@ -21,6 +21,7 @@ public:
 
 	// Starts the asynchronous creation. False (after a message box) when the runtime cannot start.
 	bool create(c_window& window, on_message_t on_message);
+	void close();
 	void show();
 
 	// JSON text to the page (window.chrome.webview "message" event). Dropped before the page has loaded.
@@ -33,6 +34,7 @@ private:
 
 	c_window* m_window = nullptr;
 	on_message_t m_on_message;
+	bool m_closing = false;
 	Microsoft::WRL::ComPtr<ICoreWebView2Environment> m_environment;
 	Microsoft::WRL::ComPtr<ICoreWebView2Controller> m_controller;
 	Microsoft::WRL::ComPtr<ICoreWebView2> m_webview;

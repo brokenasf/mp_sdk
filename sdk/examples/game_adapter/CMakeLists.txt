@@ -8,6 +8,7 @@ target_compile_features(mp_adapter_sandbox PRIVATE cxx_std_17)
 target_link_libraries(mp_adapter_sandbox PRIVATE mp::client Threads::Threads)
 
 if(WIN32)
+    target_link_libraries(mp_adapter_sandbox PRIVATE mp::chat_dx11 d3d11)
     target_link_libraries(mp_sandbox_adapter PRIVATE mp::runtime)
     add_custom_command(TARGET mp_adapter_sandbox POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different

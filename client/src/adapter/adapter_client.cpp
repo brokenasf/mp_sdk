@@ -43,7 +43,8 @@ EntityState from_adapter(const mp_adapter_state& state)
 
 mp_adapter_entity to_adapter(const Entity& entity)
 {
-    return {entity.id, entity.world, entity.kind == EntityKind::player ? MP_ADAPTER_PLAYER : MP_ADAPTER_OBJECT,
+    const std::uint32_t kind = entity.kind == EntityKind::player ? MP_ADAPTER_PLAYER : MP_ADAPTER_OBJECT;
+    return {entity.id, entity.world, kind,
             to_adapter(entity.state), entity.player.id, entity.player.nickname.data(),
             static_cast<std::uint32_t>(entity.player.nickname.size())};
 }
@@ -77,6 +78,10 @@ struct AdapterClient::Impl {
     const mp_adapter_v1* api{};
     void* context{};
     std::set<EntityId> remote;
+    std::deque<ChatMessage> chat_history;
+    std::optional<std::uint32_t> chat_request;
+    std::optional<ChatResult> chat_result;
+    std::uint64_t chat_generation{};
     bool admitted{};
     bool closing{};
     std::string error;
@@ -101,11 +106,35 @@ struct AdapterClient::Impl {
         if (std::exchange(admitted, false)) api->disconnected(context);
     }
 
+    void reset_chat()
+    {
+        chat_history.clear();
+        chat_request.reset();
+        chat_result.reset();
+        ++chat_generation;
+    }
+
     void create_session()
     {
         auto client = callbacks;
+        client.chat = [this](const ChatMessage& message) {
+            constexpr std::size_t history_limit = 200;
+            if (!closing) {
+                chat_history.push_back(message);
+                if (chat_history.size() > history_limit) chat_history.pop_front();
+            }
+            if (callbacks.chat) callbacks.chat(message);
+        };
+        client.chat_result = [this](const ChatResult& result) {
+            if (chat_request == result.request) {
+                chat_request.reset();
+                chat_result = result;
+            }
+            if (callbacks.chat_result) callbacks.chat_result(result);
+        };
         client.disconnected = [this] {
             closing = false;
+            reset_chat();
             clear_world();
             if (callbacks.disconnected) callbacks.disconnected();
         };
@@ -226,6 +255,7 @@ bool AdapterClient::connect(const std::string& address, std::uint16_t port, std:
     }
     impl_->error.clear();
     if (!impl_->session->connect(address, port, std::move(nickname))) return false;
+    impl_->reset_chat();
     impl_->closing = false;
     return true;
 }
@@ -250,10 +280,37 @@ void AdapterClient::tick(std::uint32_t elapsed_ms)
     }
 }
 
+bool AdapterClient::chat_available() const noexcept
+{
+    return impl_->admitted && !impl_->closing;
+}
+
+bool AdapterClient::send_chat(std::string_view text)
+{
+    return chat_available() && impl_->session->send_chat(text);
+}
+
+bool AdapterClient::submit_chat(std::string_view text)
+{
+    auto& host = *impl_;
+    if (!chat_available() || host.chat_request || host.chat_result) return false;
+    host.chat_request = host.session->submit_chat(text);
+    return host.chat_request.has_value();
+}
+
+std::optional<ChatResult> AdapterClient::take_chat_result() noexcept
+{
+    return std::exchange(impl_->chat_result, std::nullopt);
+}
+
+std::uint64_t AdapterClient::chat_generation() const noexcept { return impl_->chat_generation; }
+const std::deque<ChatMessage>& AdapterClient::chat_history() const noexcept { return impl_->chat_history; }
+
 void AdapterClient::disconnect()
 {
     if (!impl_->session) return;
     impl_->closing = true;
+    impl_->reset_chat();
     impl_->session->disconnect();
 }
 
@@ -262,6 +319,7 @@ mp_result AdapterClient::shutdown()
     auto& host = *impl_;
     host.session.reset();
     host.clear_world();
+    host.reset_chat();
     host.closing = false;
     if (host.context) {
         const auto result = host.api->stop(host.context);

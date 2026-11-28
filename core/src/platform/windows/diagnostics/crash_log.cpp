@@ -56,6 +56,7 @@ void write_line(const char* line)
 }
 
 // The x64 unwinder and module-relative locations are adapted from the SA-MP crash logger.
+#ifdef _WIN64
 int collect_frames(CONTEXT frame, uintptr_t (&frames)[max_frames])
 {
     int count = 0;
@@ -85,6 +86,29 @@ int collect_frames(CONTEXT frame, uintptr_t (&frames)[max_frames])
     }
     return count;
 }
+#else
+int collect_frames(const CONTEXT& context, uintptr_t fault, uintptr_t (&frames)[max_frames])
+{
+    frames[0] = fault ? fault : context.Eip;
+    int count = 1;
+    uintptr_t frame = context.Ebp;
+    ULONG_PTR stack_low = 0, stack_high = 0;
+    GetCurrentThreadStackLimits(&stack_low, &stack_high);
+    while (count < max_frames && frame >= context.Esp && frame >= stack_low &&
+           frame < stack_high && stack_high - frame >= 2 * sizeof(uintptr_t) &&
+           frame % alignof(uintptr_t) == 0) {
+        uintptr_t record[2]{};
+        SIZE_T read = 0;
+        if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(frame),
+                               record, sizeof(record), &read) || read != sizeof(record) ||
+            !record[1]) break;
+        frames[count++] = record[1];
+        if (record[0] <= frame) break;
+        frame = record[0];
+    }
+    return count;
+}
+#endif
 
 LONG CALLBACK on_exception(EXCEPTION_POINTERS* info)
 {
@@ -95,24 +119,42 @@ LONG CALLBACK on_exception(EXCEPTION_POINTERS* info)
         take_site(info->ExceptionRecord->ExceptionAddress)) {
         ++reports;
         char line[512];
+        const auto& context = *info->ContextRecord;
+#ifdef _WIN64
         _snprintf_s(line, _countof(line), _TRUNCATE,
                     "first-chance code=0x%08lX address=%p pid=%lu tid=%lu rsp=0x%llX\r\n",
                     code, info->ExceptionRecord->ExceptionAddress, GetCurrentProcessId(),
-                    GetCurrentThreadId(), info->ContextRecord->Rsp);
+                    GetCurrentThreadId(), context.Rsp);
+#else
+        _snprintf_s(line, _countof(line), _TRUNCATE,
+                    "first-chance code=0x%08lX address=%p pid=%lu tid=%lu esp=0x%lX\r\n",
+                    code, info->ExceptionRecord->ExceptionAddress, GetCurrentProcessId(),
+                    GetCurrentThreadId(), context.Esp);
+#endif
         write_line(line);
 
         if (const auto hook = mp::windows::current_hook) {
             _snprintf_s(line, _countof(line), _TRUNCATE, "  hook=%.128s\r\n", hook);
             write_line(line);
         }
-        const auto& context = *info->ContextRecord;
+#ifdef _WIN64
         _snprintf_s(line, _countof(line), _TRUNCATE,
                     "  rip=0x%llX rax=0x%llX rbx=0x%llX rcx=0x%llX rdx=0x%llX\r\n",
                     context.Rip, context.Rax, context.Rbx, context.Rcx, context.Rdx);
+#else
+        _snprintf_s(line, _countof(line), _TRUNCATE,
+                    "  eip=0x%lX eax=0x%lX ebx=0x%lX ecx=0x%lX edx=0x%lX ebp=0x%lX\r\n",
+                    context.Eip, context.Eax, context.Ebx, context.Ecx, context.Edx, context.Ebp);
+#endif
         write_line(line);
 
         uintptr_t frames[max_frames]{};
-        const int count = collect_frames(*info->ContextRecord, frames);
+#ifdef _WIN64
+        const int count = collect_frames(context, frames);
+#else
+        const int count = collect_frames(context,
+            reinterpret_cast<uintptr_t>(info->ExceptionRecord->ExceptionAddress), frames);
+#endif
         for (int i = 0; i < count; ++i) {
             const auto address = reinterpret_cast<LPCWSTR>(frames[i]);
             HMODULE module = nullptr;

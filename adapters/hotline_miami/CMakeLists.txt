@@ -1,0 +1,15 @@
+add_library(mp_hotline_miami_adapter MODULE src/entry/adapter.cpp src/entry/native_game.cpp src/entry/exports.def)
+mp_configure(mp_hotline_miami_adapter)
+target_include_directories(mp_hotline_miami_adapter PRIVATE include "${PROJECT_SOURCE_DIR}")
+target_link_libraries(mp_hotline_miami_adapter PRIVATE mp::chat_opengl mp_minhook bcrypt comctl32 shell32)
+target_compile_definitions(mp_hotline_miami_adapter PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+mp_stage_release(release_adapter_hotline_miami "adapters/hotline_miami" mp_hotline_miami_adapter)
+
+if(BUILD_TESTING)
+    add_executable(mp_hotline_miami_adapter_tests tests/state_adapter.cpp)
+    mp_configure(mp_hotline_miami_adapter_tests)
+    target_include_directories(mp_hotline_miami_adapter_tests PRIVATE include "${mp_sdk_include}")
+    target_compile_definitions(mp_hotline_miami_adapter_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    add_test(NAME hotline_miami_state_adapter COMMAND mp_hotline_miami_adapter_tests
+        "$<TARGET_FILE:mp_hotline_miami_adapter>")
+endif()

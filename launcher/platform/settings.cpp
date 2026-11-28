@@ -13,16 +13,32 @@
 namespace {
 	constexpr wchar_t k_directory_name[] = L"orvex-rp";
 	constexpr wchar_t k_file_name[] = L"launcher.json";
+#ifdef MP_LAUNCHER_TEST_HOOKS
+	std::filesystem::path test_directory;
+#endif
 
 }
 
+#ifdef MP_LAUNCHER_TEST_HOOKS
+void settings::set_test_data_directory(std::filesystem::path directory)
+{
+	test_directory = std::move(directory);
+}
+#endif
+
 std::filesystem::path settings::data_directory()
 {
-	PWSTR roaming = nullptr;
-	if (FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, KF_FLAG_CREATE, nullptr, &roaming)))
-		return {};
-	std::filesystem::path directory = std::filesystem::path(roaming) / k_directory_name;
-	CoTaskMemFree(roaming);
+	std::filesystem::path directory;
+#ifdef MP_LAUNCHER_TEST_HOOKS
+	directory = test_directory;
+#endif
+	if (directory.empty()) {
+		PWSTR roaming = nullptr;
+		if (FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, KF_FLAG_CREATE, nullptr, &roaming)))
+			return {};
+		directory = std::filesystem::path(roaming) / k_directory_name;
+		CoTaskMemFree(roaming);
+	}
 
 	std::error_code error;
 	std::filesystem::create_directories(directory, error);
@@ -72,6 +88,8 @@ settings::values_t settings::load()
 		values.m_nickname = nickname;
 	if (const auto language = string_of("language"); language == "ru" || language == "en")
 		values.m_language = language;
+	if (const auto allow = json.find("allowSecondGame"); allow != json.end() && allow->is_boolean())
+		values.m_allow_second_game = allow->get<bool>();
 	return values;
 }
 
@@ -90,6 +108,7 @@ bool settings::save(const values_t& values)
 		{ "port", values.m_port },
 		{ "nickname", values.m_nickname },
 		{ "language", values.m_language },
+		{ "allowSecondGame", values.m_allow_second_game },
 	};
 
 	const auto path = directory / k_file_name;

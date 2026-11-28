@@ -10,9 +10,32 @@ endif
 
 BUILD_DIR ?= build/$(PRESET)
 
-# These goals share one CMake build tree, including when make is called with -j.
+adapter_makefiles := $(wildcard adapters/*/build.mk)
+adapter_names := $(patsubst adapters/%/build.mk,%,$(adapter_makefiles))
+include $(adapter_makefiles)
+
+make_targets := all configure client server launcher test build-adapter
+ifneq ($(filter build-adapter,$(MAKECMDGOALS)),)
+adapter_args := $(filter-out $(make_targets),$(MAKECMDGOALS))
+ADAPTER ?= $(adapter_args)
+ifneq ($(words $(ADAPTER)),1)
+$(error Usage: make build-adapter <name>. Available adapters: $(adapter_names))
+endif
+ifeq ($(filter $(adapter_names),$(ADAPTER)),)
+$(error Unknown adapter "$(ADAPTER)". Available adapters: $(adapter_names))
+endif
+ifneq ($(adapter_args),)
+ifneq ($(adapter_args),$(ADAPTER))
+$(error Pass one adapter name)
+endif
+.PHONY: $(adapter_args)
+$(adapter_args): build-adapter
+endif
+endif
+
+# The native goals share CMake trees, including when make is called with -j.
 .NOTPARALLEL:
-.PHONY: all configure client server test
+.PHONY: $(make_targets)
 
 all: client server
 
@@ -20,10 +43,22 @@ configure:
 	cmake --preset "$(PRESET)" -B "$(BUILD_DIR)" $(CMAKE_ARGS) -DBUILD_TESTING=ON
 
 client: configure
-	cmake --build "$(BUILD_DIR)" --config Release --parallel --target mp_headless mp_game
+	cmake --build "$(BUILD_DIR)" --config Release --parallel --target release_client
 
 server: configure
-	cmake --build "$(BUILD_DIR)" --config Release --parallel --target server_dedicated
+	cmake --build "$(BUILD_DIR)" --config Release --parallel --target release_server
+
+ifeq ($(OS),Windows_NT)
+launcher: configure
+	cmake --build "$(BUILD_DIR)" --config Release --target launcher
+else
+launcher:
+	$(error make launcher requires Windows and Visual Studio 2022)
+endif
+
+build-adapter:
+	cmake --preset "$(ADAPTER_PRESET_$(ADAPTER))" $(CMAKE_ARGS) -DBUILD_TESTING=ON
+	cmake --build --preset "$(ADAPTER_PRESET_$(ADAPTER))" --parallel --target "release_adapter_$(ADAPTER)"
 
 test: configure
 	cmake --build "$(BUILD_DIR)" --config Release --parallel

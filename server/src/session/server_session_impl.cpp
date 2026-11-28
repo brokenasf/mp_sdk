@@ -21,13 +21,6 @@ constexpr std::size_t chats_per_second = 20;
 std::size_t index(wire::Channel channel) { return static_cast<std::size_t>(channel); }
 std::size_t index(Error error) { return static_cast<std::size_t>(error); }
 
-bool allowed_text(std::string_view text)
-{
-    return !text.empty() && std::none_of(text.begin(), text.end(), [](unsigned char byte) {
-        return byte < 32 || byte == 127;
-    }) && text.find_first_not_of(' ') != std::string_view::npos;
-}
-
 }
 
 ServerSession::Impl::Impl(ServerConfig config, std::unique_ptr<ServerRules> rules,
@@ -103,7 +96,7 @@ void ServerSession::Impl::invalid(ServerPlayer& player)
 void ServerSession::Impl::join(ServerPlayer& player, PacketReader& reader)
 {
     wire::Hello message;
-    if (!wire::unpack(reader, message) || !allowed_text(message.nickname)) {
+    if (!wire::unpack(reader, message) || !wire::allowed_text(message.nickname)) {
         close(player, Error::invalid_nickname, true);
         return;
     }
@@ -204,20 +197,21 @@ void ServerSession::Impl::simulate_input(ServerPlayer& player)
 void ServerSession::Impl::chat(ServerPlayer& player, PacketReader& reader, ServerClock::time_point now)
 {
     wire::ChatRequest request;
-    if (!wire::unpack(reader, request) || !allowed_text(request.text)) {
-        reject(player, Error::invalid_packet);
-        return;
-    }
-    while (!chat_times.empty() && now - chat_times.front() >= 1s) chat_times.pop_front();
-    if (now < player.next_chat || chat_times.size() >= chats_per_second) {
-        reject(player, Error::rate_limited);
-        return;
-    }
-    if (!rules->allow_chat(player.info, request.text)) {
-        reject(player, Error::denied);
-        return;
+    std::optional<Error> error;
+    if (!wire::unpack(reader, request)) {
+        if (!request.request) {
+            reject(player, Error::invalid_packet);
+            return;
+        }
+        error = Error::invalid_packet;
+    } else {
+        while (!chat_times.empty() && now - chat_times.front() >= 1s) chat_times.pop_front();
+        if (now < player.next_chat || chat_times.size() >= chats_per_second) error = Error::rate_limited;
+        else if (!rules->allow_chat(player.info, request.text)) error = Error::denied;
     }
 
+    if (error) ++metrics.rejections[index(*error)];
+    if (!send(player, wire::Channel::chat, wire::pack(wire::ChatReply{{request.request, error}})) || error) return;
     player.next_chat = now + 1s;
     chat_times.push_back(now);
     const auto message = wire::pack(wire::Chat{{player.info, std::move(request.text)}});

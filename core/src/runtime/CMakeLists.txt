@@ -11,8 +11,8 @@ target_include_directories(mp_game PUBLIC
 set_target_properties(mp_game PROPERTIES CXX_VISIBILITY_PRESET hidden EXPORT_NAME runtime)
 
 if(WIN32)
-    if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
-        message(FATAL_ERROR "The native Windows runtime requires MSVC x64.")
+    if(NOT MSVC OR NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID MATCHES "^(X86|x64)$")
+        message(FATAL_ERROR "The native Windows runtime requires MSVC x86 or x64.")
     endif()
 
     add_library(mp_minhook STATIC
@@ -49,6 +49,30 @@ if(WIN32)
     target_include_directories(mp_game PUBLIC "$<BUILD_INTERFACE:${mp_vendor}/imgui>")
     target_compile_definitions(mp_game PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_link_libraries(mp_game PRIVATE mp_imgui mp_minhook d3d11 dxgi d3dcompiler dwmapi imm32 comctl32)
+
+    set(chat_widget ../platform/windows/overlay/imgui_chat.cpp)
+    add_library(mp_chat_dx11 STATIC ${chat_widget})
+    add_library(mp::chat_dx11 ALIAS mp_chat_dx11)
+    mp_configure(mp_chat_dx11)
+    set_target_properties(mp_chat_dx11 PROPERTIES EXPORT_NAME chat_dx11)
+    target_include_directories(mp_chat_dx11 PRIVATE "${mp_vendor}/imgui")
+    target_compile_definitions(mp_chat_dx11 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_link_libraries(mp_chat_dx11 PUBLIC mp::runtime)
+
+    add_library(mp_chat_opengl STATIC ${chat_widget}
+        ../platform/windows/overlay/imgui_chat_gl.cpp
+        "${mp_vendor}/imgui/imgui.cpp"
+        "${mp_vendor}/imgui/imgui_draw.cpp"
+        "${mp_vendor}/imgui/imgui_widgets.cpp"
+        "${mp_vendor}/imgui/imgui_impl_win32.cpp"
+        "${mp_vendor}/imgui/imgui_impl_opengl2.cpp")
+    add_library(mp::chat_opengl ALIAS mp_chat_opengl)
+    mp_configure(mp_chat_opengl)
+    set_target_properties(mp_chat_opengl PROPERTIES EXPORT_NAME chat_opengl)
+    target_include_directories(mp_chat_opengl PRIVATE "${mp_sdk_include}" "${mp_vendor}/imgui")
+    target_compile_definitions(mp_chat_opengl PRIVATE MP_IMGUI_STATIC WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_link_libraries(mp_chat_opengl PRIVATE opengl32 gdi32 imm32 dwmapi)
+    install(TARGETS mp_chat_dx11 mp_chat_opengl EXPORT mp_sdk_targets ARCHIVE DESTINATION lib)
     install(FILES "${mp_sdk_include}/mp_runtime.h"
         "${mp_vendor}/imgui/imgui.h"
         "${mp_vendor}/imgui/imconfig.h"

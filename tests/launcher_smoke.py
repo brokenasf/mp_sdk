@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import tempfile
 
@@ -16,10 +17,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("launcher", type=Path)
     parser.add_argument("build", type=Path)
+    parser.add_argument("--server-build", type=Path, help="Use a separately built Sandbox server")
     args = parser.parse_args()
     build = args.build.resolve()
     examples = build / "sdk/examples"
-    server = examples / "Release/mp_sandbox_server.exe"
+    server = (args.server_build or build).resolve() / "sdk/examples/Release/mp_sandbox_server.exe"
     game = examples / "game_adapter/Release/mp_adapter_sandbox.exe"
     adapter = game.with_name("mp_sandbox_adapter.dll")
     early_exit = examples / "Release/mp_game_smoke.exe"
@@ -31,8 +33,11 @@ def main():
         shutil.copyfile(incompatible, directory / incompatible.name)
         catalog = directory / "catalogs.json"
 
-        def check(executable, filename, port, expected, *options):
-            catalog.write_text(json.dumps([{"name": "Sandbox", "adapter": filename}]), encoding="utf-8")
+        def check(executable, filename, port, expected, *options, method=None):
+            entry = {"name": "Sandbox", "adapter": filename}
+            if method is not None:
+                entry["launch"] = method
+            catalog.write_text(json.dumps([entry]), encoding="utf-8")
             command = [args.launcher.resolve(), "--sdk-launch-test", catalog, executable, "127.0.0.1", str(port)]
             command.extend(options)
             result = subprocess.run(command, timeout=45, check=False, env={**os.environ, "TMP": root})
@@ -41,6 +46,10 @@ def main():
             if result.returncode != expected:
                 raise RuntimeError(f"{filename}: expected exit {expected}, got {result.returncode}")
 
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as unused_server:
+            unused_server.bind(("127.0.0.1", 0))
+            check(game, adapter.name, unused_server.getsockname()[1], 16, "--cancel-startup")
+
         for mode in ("state", "input"):
             with launch(server, *(["--input"] if mode == "input" else [])) as instance:
                 port = port_for(instance)
@@ -48,9 +57,11 @@ def main():
                     check(game, "../bad.dll", port, 10)
                     check(game, "missing.dll", port, 11)
                     check(game, incompatible.name, port, 12)
+                    check(game, incompatible.name, port, 12, method="inject")
+                    check(game, adapter.name, port, 10, method="unknown")
                     check(early_exit, adapter.name, port, 13)
                     check(game, adapter.name, port, 16, "--cancel-staging")
-                check(game, adapter.name, port, 0)
+                check(game, adapter.name, port, 0, *(["--cancel-after-ready"] if mode == "state" else []))
                 instance.wait_for(r"owned [1-9]\d* [1-9]\d*")
                 print(f"Launcher, native patch, and SDK connection passed in {mode} mode")
 

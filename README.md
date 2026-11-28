@@ -22,7 +22,16 @@ make server
 make test
 ```
 
-Make выбирает пресет по текущей ОС. Сборка идёт в `build/macos`, `build/linux` или `build/windows`. Локальные аргументы конфигурации можно передать через `CMAKE_ARGS`.
+На Windows также доступны:
+
+```powershell
+make launcher
+make build-adapter hotline_miami
+```
+
+Клиент, сервер и лаунчер на Windows выходят в корневой `release/` как `mp_headless.exe`, `server_dedicated.exe` и `launcher.exe`. DLL рантайма лежит рядом с клиентом. Команда адаптера выбирает его пресет и помещает DLL в `release/adapters/hotline_miami/`.
+
+Make выбирает пресет клиента и сервера по текущей ОС. Промежуточные файлы CMake остаются в `build/macos`, `build/linux` или `build/windows`. Локальные аргументы конфигурации можно передать через `CMAKE_ARGS`.
 
 ## Сборка Windows x64
 

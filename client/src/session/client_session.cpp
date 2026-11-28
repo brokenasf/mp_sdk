@@ -183,8 +183,18 @@ MovementMode ClientSession::movement_mode() const noexcept { return impl_->mode;
 
 bool ClientSession::send_chat(std::string_view text)
 {
-    return impl_->phase == Impl::Phase::active && text.size() <= max_chat_bytes &&
-        impl_->send(wire::Channel::chat, wire::pack(wire::ChatRequest{std::string(text)}));
+    return submit_chat(text).has_value();
+}
+
+std::optional<std::uint32_t> ClientSession::submit_chat(std::string_view text)
+{
+    auto& session = *impl_;
+    if (session.phase != Impl::Phase::active || text.size() > max_chat_bytes) return {};
+    const auto next = session.next_chat_request + 1u;
+    const auto request = next ? next : 1u;
+    if (!session.send(wire::Channel::chat, wire::pack(wire::ChatRequest{request, std::string(text)}))) return {};
+    session.next_chat_request = request;
+    return request;
 }
 
 bool ClientSession::send_packet(std::uint16_t id, const std::any& value)

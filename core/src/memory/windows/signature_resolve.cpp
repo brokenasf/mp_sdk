@@ -67,16 +67,16 @@ struct loaded_image {
         size = info.SizeOfImage;
 
         IMAGE_DOS_HEADER dos{};
-        IMAGE_NT_HEADERS64 nt{};
+        IMAGE_NT_HEADERS nt{};
         if (!fits(size, 0, sizeof(dos)) || !read_memory(base, &dos, sizeof(dos)) ||
             dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < static_cast<LONG>(sizeof(dos))) return false;
 
         const auto nt_offset = static_cast<size_t>(dos.e_lfanew);
         if (!fits(size, nt_offset, sizeof(nt)) || !read_memory(base + nt_offset, &nt, sizeof(nt)) ||
-            nt.Signature != IMAGE_NT_SIGNATURE || nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
+            nt.Signature != IMAGE_NT_SIGNATURE || nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR_MAGIC ||
             nt.FileHeader.SizeOfOptionalHeader < sizeof(nt.OptionalHeader)) return false;
 
-        const size_t offset = nt_offset + offsetof(IMAGE_NT_HEADERS64, OptionalHeader) +
+        const size_t offset = nt_offset + offsetof(IMAGE_NT_HEADERS, OptionalHeader) +
                               nt.FileHeader.SizeOfOptionalHeader;
         const size_t length = sizeof(IMAGE_SECTION_HEADER) * nt.FileHeader.NumberOfSections;
         if (!length || !fits(size, offset, length)) return false;
@@ -134,7 +134,11 @@ mp_result resolve(HMODULE module, const mp_signature& signature, void** address)
     pattern_bytes pattern;
     if (!parse_pattern(signature.pattern, pattern)) return MP_INVALID_ARGUMENT;
     if (signature.kind == MP_SIGNATURE_RIP_RELATIVE) {
+#ifdef _WIN64
         if (!fits(pattern.size(), signature.displacement_offset, sizeof(int32_t))) return MP_INVALID_ARGUMENT;
+#else
+        return MP_INVALID_ARGUMENT;
+#endif
     } else if (signature.kind != MP_SIGNATURE_FUNCTION || signature.displacement_offset != 0) {
         return MP_INVALID_ARGUMENT;
     }
@@ -145,6 +149,7 @@ mp_result resolve(HMODULE module, const mp_signature& signature, void** address)
     const auto result = find_unique(image, pattern, match);
     if (result != MP_OK) return result;
 
+#ifdef _WIN64
     if (signature.kind == MP_SIGNATURE_RIP_RELATIVE) {
         const size_t operand = match + signature.displacement_offset;
         int32_t displacement = 0;
@@ -153,6 +158,7 @@ mp_result resolve(HMODULE module, const mp_signature& signature, void** address)
         if (target < 0 || static_cast<uint64_t>(target) >= image.size) return MP_SIGNATURE_OUT_OF_RANGE;
         match = static_cast<size_t>(target);
     }
+#endif
 
     *address = const_cast<uint8_t*>(image.base + match);
     return MP_OK;

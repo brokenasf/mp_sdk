@@ -5,7 +5,7 @@
 
 namespace mp {
 
-inline constexpr std::uint16_t protocol_version = 3;
+inline constexpr std::uint16_t protocol_version = 4;
 inline constexpr std::size_t max_players = 1000;
 inline constexpr std::size_t max_visible_players = 64;
 inline constexpr std::size_t max_objects = 1024;

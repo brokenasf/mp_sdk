@@ -1,6 +1,7 @@
 #include "game/game_launch.hpp"
 
 #include "app/log.hpp"
+#include "game/game_process.hpp"
 #include "platform/download.hpp"
 #include "platform/wide_text.hpp"
 
@@ -16,7 +17,7 @@
 namespace game_launch {
 namespace {
 
-constexpr char catalog_url[] = "https://s3.orvex.download/games/catalogs.json";
+constexpr char catalog_url[] = "https://s3.orvex.download/games/catalog.json";
 constexpr std::size_t max_catalog_bytes = 256 * 1024;
 constexpr std::uint64_t max_adapter_bytes = 128 * 1024 * 1024;
 
@@ -73,6 +74,10 @@ std::vector<game> parse_catalog(const std::string& body)
             !entry.contains("adapter") || !entry["adapter"].is_string())
             throw std::runtime_error("catalog_invalid");
         game item{entry["name"].get<std::string>(), entry["adapter"].get<std::string>()};
+        if (const auto method = entry.find("launch"); method != entry.end()) {
+            if (*method == "inject") item.method = launch_method::inject;
+            else if (*method != "direct") throw std::runtime_error("catalog_invalid");
+        }
         if (item.name.empty() || item.name.size() > 128 ||
             item.name.find_first_of("\r\n\t") != std::string::npos ||
             item.name.find('\0') != std::string::npos || !valid_adapter(item.adapter) ||
@@ -100,54 +105,67 @@ std::wstring quote(std::wstring_view arg)
     return result;
 }
 
+[[noreturn]] void report_early_exit(HANDLE process)
+{
+    DWORD exit_code{};
+    if (!GetExitCodeProcess(process, &exit_code)) throw std::runtime_error("create_process");
+    if (exit_code == 3) throw std::runtime_error("adapter_incompatible");
+    if (exit_code == 4) throw std::runtime_error("server_connection");
+    throw std::runtime_error("game_exited");
+}
+
 void start_process(const std::filesystem::path& executable, const std::filesystem::path& adapter,
                    const std::string& address, unsigned port, const std::string& nickname,
-                   const std::function<void(stage)>& report, const std::atomic_bool& closing)
+                   const std::function<void(stage)>& report, const cancellation::event& stop,
+                   launch_method method)
 {
-    if (closing) throw std::runtime_error("launch_cancelled");
+    stop.throw_if_signaled();
     const auto name = mp::adapter_ready_event_prefix + unique_name();
     SetLastError(ERROR_SUCCESS);
     const handle event{CreateEventW(nullptr, TRUE, FALSE, name.c_str())};
     if (!event.value || GetLastError() == ERROR_ALREADY_EXISTS) throw std::runtime_error("create_process");
 
-    std::wstring command = quote(executable.native()) + L" " + quote(adapter.native()) +
+    const std::wstring arguments = quote(adapter.native()) +
         L" " + quote(text::to_wide(address)) + L" " + std::to_wstring(port) +
         L" " + quote(text::to_wide(nickname)) + L" --ready-event " + quote(name);
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    PROCESS_INFORMATION information{};
-    report(stage::starting);
-    if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr,
-                        executable.parent_path().c_str(), &startup, &information)) {
-        launcher_log::error("CreateProcessW");
-        throw std::runtime_error("create_process");
-    }
-    const handle process{information.hProcess}, thread{information.hThread};
-    const HANDLE wait_handles[] = {event.value, process.value};
+    game_process::c_process child;
+    if (!child.create(executable, arguments)) throw std::runtime_error("create_process");
+    const auto process = child.handle();
     constexpr DWORD ready_timeout_ms = 15000;
-    constexpr DWORD poll_ms = 50;
-    const auto started = GetTickCount64();
-    DWORD status{};
-    do {
-        status = WaitForMultipleObjects(2, wait_handles, FALSE, poll_ms);
-    } while (status == WAIT_TIMEOUT && !closing && GetTickCount64() - started < ready_timeout_ms);
-    if (status != WAIT_OBJECT_0) {
-        if (status != WAIT_OBJECT_0 + 1) {
-            TerminateProcess(process.value, 1);
-            WaitForSingleObject(process.value, 5000);
-            if (closing) throw std::runtime_error("launch_cancelled");
-            throw std::runtime_error(status == WAIT_TIMEOUT ? "launch_timeout" : "create_process");
+    const auto deadline = GetTickCount64() + ready_timeout_ms;
+    const auto remaining = [deadline] {
+        const auto now = GetTickCount64();
+        return now < deadline ? static_cast<DWORD>(deadline - now) : 0;
+    };
+    report(stage::starting);
+    if (method == launch_method::inject) {
+        constexpr DWORD protocol_version = 1;
+        const auto startup_failure = [&] {
+            stop.throw_if_signaled();
+            if (WaitForSingleObject(process, 0) == WAIT_OBJECT_0) report_early_exit(process);
+            throw std::runtime_error(remaining() ? "adapter_incompatible" : "launch_timeout");
+        };
+        stop.throw_if_signaled();
+        if (!child.load_library(adapter, stop.handle(), deadline)) startup_failure();
+        stop.throw_if_signaled();
+        if (!remaining()) startup_failure();
+        if (!child.start_initialize(adapter, &protocol_version, sizeof(protocol_version)) ||
+            !child.wait_initialize(remaining(), 0, stop.handle())) {
+            // A ready event that won the race with shutdown still owns the child.
+            if (!stop.signaled() || WaitForSingleObject(event.value, 0) != WAIT_OBJECT_0) startup_failure();
         }
-        DWORD exit_code{};
-        if (!GetExitCodeProcess(process.value, &exit_code)) throw std::runtime_error("create_process");
-        if (exit_code == 3) throw std::runtime_error("adapter_incompatible");
-        if (exit_code == 4) throw std::runtime_error("server_connection");
-        throw std::runtime_error("game_exited");
+    }
+    const HANDLE wait_handles[] = {event.value, stop.handle(), process};
+    const auto status = WaitForMultipleObjects(3, wait_handles, FALSE, remaining());
+    if (status != WAIT_OBJECT_0) {
+        if (status == WAIT_OBJECT_0 + 2) report_early_exit(process);
+        stop.throw_if_signaled();
+        throw std::runtime_error(status == WAIT_TIMEOUT ? "launch_timeout" : "create_process");
     }
     report(stage::in_game);
-    if (WaitForSingleObject(process.value, INFINITE) != WAIT_OBJECT_0) throw std::runtime_error("create_process");
+    if (WaitForSingleObject(process, INFINITE) != WAIT_OBJECT_0) throw std::runtime_error("create_process");
     DWORD exit_code{};
-    if (!GetExitCodeProcess(process.value, &exit_code) || exit_code != 0)
+    if (!GetExitCodeProcess(process, &exit_code) || exit_code != 0)
         throw std::runtime_error("game_exited");
 }
 
@@ -155,9 +173,10 @@ using sink = std::function<void(const char*, std::size_t)>;
 
 void stage_and_run(const std::filesystem::path& executable, const std::string& address,
                    unsigned port, const std::string& nickname, const std::function<void(stage)>& report,
-                   const std::function<void(const sink&)>& read, const std::atomic_bool& closing)
+                   const std::function<void(const sink&)>& read, const cancellation::event& stop,
+                   launch_method method)
 {
-    if (closing) throw std::runtime_error("launch_cancelled");
+    stop.throw_if_signaled();
     if (!executable.is_absolute() || !std::filesystem::is_regular_file(executable))
         throw std::runtime_error("no_game");
     if (!valid_address(address) || port == 0 || port > 65535) throw std::runtime_error("bad_endpoint");
@@ -170,16 +189,16 @@ void stage_and_run(const std::filesystem::path& executable, const std::string& a
     if (!output) throw std::runtime_error("download_failed");
     std::uint64_t received = 0;
     read([&](const char* bytes, std::size_t size) {
-        if (closing) throw std::runtime_error("launch_cancelled");
+        stop.throw_if_signaled();
         if (size > max_adapter_bytes - received || !output.write(bytes, static_cast<std::streamsize>(size)))
             throw std::runtime_error("download_failed");
         received += size;
     });
     output.close();
-    if (closing) throw std::runtime_error("launch_cancelled");
+    stop.throw_if_signaled();
     if (!output || !received) throw std::runtime_error("download_failed");
     std::filesystem::rename(temporary, adapter);
-    start_process(executable, adapter, address, port, nickname, report, closing);
+    start_process(executable, adapter, address, port, nickname, report, stop, method);
 }
 
 void local_read(const std::filesystem::path& path, const char* missing, const sink& consume)
@@ -192,6 +211,32 @@ void local_read(const std::filesystem::path& path, const char* missing, const si
     if (input.bad()) throw std::runtime_error(missing);
 }
 
+std::vector<game> read_catalog(const std::function<void(const sink&)>& read, const cancellation::event& stop)
+{
+    stop.throw_if_signaled();
+    std::string body;
+    read([&](const char* bytes, std::size_t size) {
+        stop.throw_if_signaled();
+        if (size > max_catalog_bytes - body.size()) throw std::runtime_error("catalog_invalid");
+        body.append(bytes, size);
+    });
+    return parse_catalog(body);
+}
+
+void stage_local(const std::filesystem::path& path, const std::filesystem::path& executable,
+                 const game& selected, const std::string& address, unsigned port, const std::string& nickname,
+                 const std::function<void(stage)>& report, const cancellation::event& stop, bool cancel_staging)
+{
+    if (!valid_adapter(selected.adapter)) throw std::runtime_error("catalog_invalid");
+    stage_and_run(executable, address, port, nickname, report, [&](const sink& consume) {
+        local_read(path.parent_path() / text::to_wide(selected.adapter), "adapter_missing",
+            [&](const char* bytes, std::size_t size) {
+                consume(bytes, size);
+                if (cancel_staging) stop.signal();
+            });
+    }, stop, selected.method);
+}
+
 }
 
 bool valid_address(const std::string& address)
@@ -199,48 +244,49 @@ bool valid_address(const std::string& address)
     return mp::is_ipv4_address(address);
 }
 
-std::vector<game> catalog()
+std::vector<game> catalog(const cancellation::event& stop)
 {
-    const download::source source(catalog_url, 5000);
-    std::string body;
-    source.get(source.manifest_path, "catalog_unavailable", [&](const char* bytes, DWORD size) {
-        if (size > max_catalog_bytes - body.size()) throw std::runtime_error("catalog_invalid");
-        body.append(bytes, size);
-    });
-    return parse_catalog(body);
+    return read_catalog([&](const sink& consume) {
+        const download::source source(catalog_url, 5000);
+        source.get(source.manifest_path, "catalog_unavailable", stop, consume);
+    }, stop);
 }
 
 void run(const std::filesystem::path& executable, const game& selected, const std::string& address,
          unsigned port, const std::string& nickname, const std::function<void(stage)>& report,
-         const std::atomic_bool& closing)
+         const cancellation::event& stop)
 {
     if (!valid_adapter(selected.adapter)) throw std::runtime_error("catalog_invalid");
     stage_and_run(executable, address, port, nickname, report, [&](const sink& consume) {
         const download::source source(catalog_url);
-        source.get(source.base_path + text::to_wide(selected.adapter), "adapter_missing", consume);
-    }, closing);
+        source.get(source.base_path + text::to_wide(selected.adapter), "adapter_missing", stop, consume);
+    }, stop, selected.method);
+}
+
+std::vector<game> catalog_local(const std::filesystem::path& path, const cancellation::event& stop)
+{
+    return read_catalog([&](const sink& consume) { local_read(path, "catalog_unavailable", consume); }, stop);
+}
+
+void run_local(const std::filesystem::path& catalog, const std::filesystem::path& executable,
+               const game& selected, const std::string& address, unsigned port, const std::string& nickname,
+               const std::function<void(stage)>& report, const cancellation::event& stop)
+{
+    stage_local(catalog, executable, selected, address, port, nickname, report, stop, false);
 }
 
 int run_test(const std::filesystem::path& path, const std::filesystem::path& executable,
-             const std::string& address, unsigned port, bool cancel_staging)
+             const std::string& address, unsigned port, test_cancellation cancel)
 {
     int result = 0;
     try {
-        std::string body;
-        local_read(path, "catalog_unavailable", [&](const char* bytes, std::size_t size) {
-            if (size > max_catalog_bytes - body.size()) throw std::runtime_error("catalog_invalid");
-            body.append(bytes, size);
-        });
-        const auto games = parse_catalog(body);
+        const cancellation::event stop;
+        const auto games = catalog_local(path, stop);
         if (games.size() != 1) throw std::runtime_error("catalog_invalid");
-        std::atomic_bool closing{false};
-        stage_and_run(executable, address, port, "LauncherTest", [](stage) {}, [&](const sink& consume) {
-            local_read(path.parent_path() / text::to_wide(games.front().adapter), "adapter_missing",
-                [&](const char* bytes, std::size_t size) {
-                    consume(bytes, size);
-                    if (cancel_staging) closing = true;
-                });
-        }, closing);
+        stage_local(path, executable, games.front(), address, port, "LauncherTest", [&](stage current) {
+            if ((cancel == test_cancellation::startup && current == stage::starting) ||
+                (cancel == test_cancellation::ready && current == stage::in_game)) stop.signal();
+        }, stop, cancel == test_cancellation::staging);
     } catch (const std::exception& error) {
         const std::string_view message(error.what());
         if (message == "catalog_invalid" || message == "catalog_unavailable") result = 10;

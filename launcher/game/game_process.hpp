@@ -13,9 +13,9 @@ namespace game_process {
 		c_process& operator=(const c_process&) = delete;
 
 		bool create(const std::filesystem::path& executable, const std::wstring& arguments);
-		bool load_library(const std::filesystem::path& dll);
+		bool load_library(const std::filesystem::path& dll, HANDLE stop, ULONGLONG deadline);
 		bool start_initialize(const std::filesystem::path& dll, const void* params, size_t size, const char* export_name = "OrvexInitialize");
-		bool wait_initialize(DWORD timeout_ms, DWORD expected_result);
+		bool wait_initialize(DWORD timeout_ms, DWORD expected_result, HANDLE stop);
 		std::string wait(bool monitor_initialize);
 		void terminate();
 		HANDLE handle() const { return m_process; }

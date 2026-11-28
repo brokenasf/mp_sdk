@@ -17,6 +17,7 @@ struct ClientCallbacks {
     std::function<void(const ChatMessage&)> chat;
     std::function<void(Error)> error;
     std::function<void()> disconnected;
+    std::function<void(const ChatResult&)> chat_result;
 };
 
 }

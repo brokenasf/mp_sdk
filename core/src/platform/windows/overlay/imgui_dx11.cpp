@@ -4,6 +4,7 @@
 #include "imgui.h"
 #include "imgui_impl_dx11.h"
 #include "imgui_impl_win32.h"
+#include "imgui_fonts.hpp"
 
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -59,6 +60,7 @@ mp_result MP_CALL mp_imgui_initialize(HWND window, IDXGISwapChain* chain)
     ImGui::GetIO().IniFilename = nullptr;
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
     ImGui::StyleColorsDark();
+    mp_imgui_load_fonts();
     if (!ImGui_ImplWin32_Init(window)) {
         ImGui::DestroyContext(created);
         return MP_RUNTIME_ERROR;
@@ -84,7 +86,11 @@ LRESULT MP_CALL mp_imgui_message(HWND window, UINT message, WPARAM wparam, LPARA
     const auto handled = ImGui_ImplWin32_WndProcHandler(window, message, wparam, lparam);
     if (handled) return handled;
 
-    const auto& io = ImGui::GetIO();
+    auto& io = ImGui::GetIO();
+    if (message == WM_KILLFOCUS || (message == WM_ACTIVATEAPP && !wparam)) {
+        for (auto& down : io.KeysDown) down = false;
+        for (auto& down : io.MouseDown) down = false;
+    }
     return ((message >= WM_MOUSEFIRST && message <= WM_MOUSELAST) && io.WantCaptureMouse) ||
            ((message >= WM_KEYFIRST && message <= WM_KEYLAST) && io.WantCaptureKeyboard);
 }

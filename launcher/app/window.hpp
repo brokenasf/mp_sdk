@@ -41,4 +41,5 @@ private:
 	std::function<void(const RECT&)> m_on_resize;
 	std::mutex m_mutex;
 	std::deque<std::function<void()>> m_posted;
+	bool m_accept_posts = true;
 };

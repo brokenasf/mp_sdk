@@ -19,7 +19,8 @@ export function startBridge() {
 				useSettingsStore.setState({ games: message.items, loading: false });
 				break;
 			case "launch":
-				useSettingsStore.setState({ launch: message.stage, error: null });
+				useSettingsStore.setState({ launch: message.stage, runningGames: message.runningGames,
+					canPlay: message.canPlay, canRefresh: message.canRefresh, error: null });
 				break;
 			case "error":
 				useSettingsStore.setState({ error: message.code });

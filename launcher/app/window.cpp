@@ -57,10 +57,9 @@ void c_window::show()
 
 void c_window::post(std::function<void()> task)
 {
-	{
-		std::lock_guard lock(m_mutex);
-		m_posted.push_back(std::move(task));
-	}
+	std::lock_guard lock(m_mutex);
+	if (!m_accept_posts) return;
+	m_posted.push_back(std::move(task));
 	PostMessageW(m_handle, k_run_posted, 0, 0);
 }
 
@@ -145,6 +144,11 @@ LRESULT c_window::handle_message(UINT message, WPARAM wparam, LPARAM lparam)
 		return 0;
 	}
 	case WM_DESTROY:
+		{
+			std::lock_guard lock(m_mutex);
+			m_accept_posts = false;
+			m_posted.clear();
+		}
 		PostQuitMessage(0);
 		return 0;
 	}

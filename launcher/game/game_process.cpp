@@ -7,6 +7,12 @@
 
 namespace {
 	constexpr DWORD operation_timeout_ms = 30000;
+
+	DWORD wait_startup(HANDLE operation, HANDLE stop, DWORD timeout_ms)
+	{
+		const HANDLE handles[] = {operation, stop};
+		return WaitForMultipleObjects(2, handles, FALSE, timeout_ms);
+	}
 }
 
 game_process::c_process::~c_process()
@@ -33,17 +39,17 @@ bool game_process::c_process::create(const std::filesystem::path& executable, co
 	return true;
 }
 
-bool game_process::c_process::load_library(const std::filesystem::path& dll)
+bool game_process::c_process::load_library(const std::filesystem::path& dll, HANDLE stop, ULONGLONG deadline)
 {
 	if (!m_process || !dll.is_absolute()) return false;
 	uintptr_t load = 0;
-	const ULONGLONG deadline = GetTickCount64() + operation_timeout_ms;
 	do {
 		load = pe::remote_export(m_process, m_id, L"kernel32.dll", "LoadLibraryW");
 		if (load) break;
-		if (WaitForSingleObject(m_process, 10) == WAIT_OBJECT_0) return false;
+		if (wait_startup(m_process, stop, 10) != WAIT_TIMEOUT) return false;
 	} while (GetTickCount64() < deadline);
 	if (!load) { launcher_log::error("Resolve target LoadLibraryW"); return false; }
+	if (GetTickCount64() >= deadline) return false;
 	const auto text = dll.wstring();
 	const SIZE_T size = (text.size() + 1) * sizeof(wchar_t);
 	void* remote = VirtualAllocEx(m_process, nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -55,7 +61,9 @@ bool game_process::c_process::load_library(const std::filesystem::path& dll)
 	}
 	HANDLE thread = CreateRemoteThread(m_process, nullptr, 0, reinterpret_cast<LPTHREAD_START_ROUTINE>(load), remote, 0, nullptr);
 	if (!thread) { launcher_log::error("CreateRemoteThread LoadLibraryW"); VirtualFreeEx(m_process, remote, 0, MEM_RELEASE); return false; }
-	const bool completed = WaitForSingleObject(thread, operation_timeout_ms) == WAIT_OBJECT_0;
+	const auto now = GetTickCount64();
+	const DWORD remaining = now < deadline ? static_cast<DWORD>(deadline - now) : 0;
+	const bool completed = wait_startup(thread, stop, remaining) == WAIT_OBJECT_0;
 	DWORD thread_result = STILL_ACTIVE;
 	GetExitCodeThread(thread, &thread_result);
 	CloseHandle(thread);
@@ -91,9 +99,9 @@ bool game_process::c_process::start_initialize(const std::filesystem::path &dll,
 	return true;
 }
 
-bool game_process::c_process::wait_initialize(DWORD timeout_ms, DWORD expected_result)
+bool game_process::c_process::wait_initialize(DWORD timeout_ms, DWORD expected_result, HANDLE stop)
 {
-	if (!m_initialize_thread || WaitForSingleObject(m_initialize_thread, timeout_ms) != WAIT_OBJECT_0) {
+	if (!m_initialize_thread || wait_startup(m_initialize_thread, stop, timeout_ms) != WAIT_OBJECT_0) {
 		launcher_log::write("ERROR", "Client initialization did not finish before its deadline.");
 		return false;
 	}

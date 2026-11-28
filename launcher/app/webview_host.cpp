@@ -58,6 +58,7 @@ bool c_webview_host::create(c_window& window, on_message_t on_message)
 	const HRESULT result = CreateCoreWebView2EnvironmentWithOptions(nullptr, user_data.empty() ? nullptr : user_data.c_str(),
 		nullptr, Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
 			[this](HRESULT result, ICoreWebView2Environment* environment) -> HRESULT {
+				if (m_closing) return S_OK;
 				if (FAILED(result) || !environment) {
 					launcher_log::error("CreateCoreWebView2Environment", static_cast<DWORD>(result));
 					fail(m_window->handle(), L"WebView2 could not start (see launcher.log).");
@@ -67,6 +68,7 @@ bool c_webview_host::create(c_window& window, on_message_t on_message)
 				return environment->CreateCoreWebView2Controller(m_window->handle(),
 					Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
 						[this](HRESULT result, ICoreWebView2Controller* controller) -> HRESULT {
+							if (m_closing) return S_OK;
 							if (FAILED(result) || !controller) {
 								launcher_log::error("CreateCoreWebView2Controller", static_cast<DWORD>(result));
 								fail(m_window->handle(), L"WebView2 could not start (see launcher.log).");
@@ -82,6 +84,16 @@ bool c_webview_host::create(c_window& window, on_message_t on_message)
 		return false;
 	}
 	return true;
+}
+
+void c_webview_host::close()
+{
+	m_closing = true;
+	m_on_message = {};
+	if (m_controller) m_controller->Close();
+	m_webview.Reset();
+	m_controller.Reset();
+	m_environment.Reset();
 }
 
 void c_webview_host::on_controller(ICoreWebView2Controller* controller)

@@ -47,7 +47,11 @@ bool test_signatures()
     const mp_signature invalid{"invalid", "? 12 34", MP_SIGNATURE_FUNCTION, 0};
     void* found = nullptr;
     REQUIRE(mp_resolve_signature(module, &fixed, &found) == MP_OK && found == signature_fixture);
+#ifdef _WIN64
     REQUIRE(mp_resolve_signature(module, &relative, &found) == MP_OK && found == signature_fixture + 23);
+#else
+    REQUIRE(mp_resolve_signature(module, &relative, &found) == MP_INVALID_ARGUMENT && !found);
+#endif
     REQUIRE(mp_resolve_signature(module, &ambiguous, &found) == MP_SIGNATURE_AMBIGUOUS && !found);
     REQUIRE(mp_resolve_signature(module, &missing, &found) == MP_SIGNATURE_NOT_FOUND && !found);
     REQUIRE(mp_resolve_signature(module, &invalid, &found) == MP_INVALID_ARGUMENT && !found);
@@ -253,6 +257,10 @@ bool test_runtime(const std::filesystem::path& directory, bool overlay)
     REQUIRE(contains(directory / "mp_game.log", "smoke"));
     REQUIRE(contains(directory / "mp_game-crashes.log", "first-chance code=0xC0000005"));
     REQUIRE(contains(directory / "mp_game-crashes.log", "#0"));
+#ifndef _WIN64
+    REQUIRE(contains(directory / "mp_game-crashes.log", "esp=0x"));
+    REQUIRE(contains(directory / "mp_game-crashes.log", "eip=0x"));
+#endif
     if (overlay) REQUIRE(contains(directory / "mp_game-crashes.log", "hook=DXGI Present"));
     REQUIRE(mp_runtime_initialize(directory.c_str()) == MP_OK);
     REQUIRE(mp_runtime_shutdown() == MP_OK);

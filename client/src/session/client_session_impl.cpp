@@ -3,6 +3,7 @@
 #include "protocol/custom.hpp"
 #include "protocol/message_codec.hpp"
 #include "protocol/messages/chat.hpp"
+#include "protocol/messages/chat_request.hpp"
 #include "protocol/messages/rejection.hpp"
 #include "protocol/messages/movement.hpp"
 #include "protocol/validation.hpp"
@@ -40,6 +41,7 @@ void ClientSession::Impl::finish(std::optional<Error> error)
     snapshot_clock = {};
     local_dirty = false;
     early_chat.clear();
+    next_chat_request = 0;
     clear_remote();
     if (error) report(*error);
     phase = Phase::idle;
@@ -258,6 +260,13 @@ bool ClientSession::Impl::receive(wire::Channel channel, const EnetTransport::Ev
     if (!reader.u16(id)) return false;
     const auto kind = static_cast<wire::Kind>(id);
     if (channel == wire::Channel::control) return receive_control(kind, reader, now);
+    if (channel == wire::Channel::chat && kind == wire::Kind::chat_result) {
+        wire::ChatReply reply;
+        if (phase != Phase::active || !wire::unpack(reader, reply)) return false;
+        if (callbacks.chat_result) callbacks.chat_result(reply.result);
+        if (reply.result.error) report(*reply.result.error);
+        return true;
+    }
     if (channel == wire::Channel::chat && kind == wire::Kind::chat_message) {
         wire::Chat chat;
         if (!wire::unpack(reader, chat)) return false;

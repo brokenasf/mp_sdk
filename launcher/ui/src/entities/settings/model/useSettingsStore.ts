@@ -9,6 +9,9 @@ interface LauncherState {
 	games: string[];
 	loading: boolean;
 	launch: LaunchStage;
+	runningGames: number;
+	canPlay: boolean;
+	canRefresh: boolean;
 	error: string | null;
 }
 
@@ -18,5 +21,8 @@ export const useSettingsStore = create<LauncherState>(() => ({
 	games: [],
 	loading: true,
 	launch: "idle",
+	runningGames: 0,
+	canPlay: false,
+	canRefresh: false,
 	error: null,
 }));

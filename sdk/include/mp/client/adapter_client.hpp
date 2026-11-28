@@ -4,6 +4,7 @@
 #include <mp/runtime/result.h>
 
 #include <filesystem>
+#include <deque>
 
 namespace mp {
 
@@ -18,6 +19,14 @@ public:
     // Use a numeric IPv4 address. Resolve hostnames before entering the game loop.
     bool connect(const std::string& address, std::uint16_t port, std::string nickname);
     void tick(std::uint32_t elapsed_ms);
+    bool send_chat(std::string_view text);
+    // One tracked submission at a time. Consume its result before submitting again.
+    bool submit_chat(std::string_view text);
+    std::optional<ChatResult> take_chat_result() noexcept;
+    bool chat_available() const noexcept;
+    std::uint64_t chat_generation() const noexcept;
+    // Borrowed until the next tick, connect, disconnect or shutdown.
+    const std::deque<ChatMessage>& chat_history() const noexcept;
     void disconnect();
     // Drive tick after disconnect for a graceful exit. Shutdown closes any
     // remaining connection immediately. Retry shutdown if stop fails.

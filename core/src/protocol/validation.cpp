@@ -1,8 +1,15 @@
 #include "validation.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace mp::wire {
+
+bool allowed_text(std::string_view text) noexcept
+{
+    return text.find_first_not_of(' ') != std::string_view::npos &&
+        std::none_of(text.begin(), text.end(), [](unsigned char byte) { return byte < 32 || byte == 127; });
+}
 
 bool valid_state(const PlayerState& state, float position_limit) noexcept
 {

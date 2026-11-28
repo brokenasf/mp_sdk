@@ -76,6 +76,7 @@ struct ClientSession::Impl {
     LocalPlayer local;
     std::map<EntityId, RemoteEntity> remote;
     std::vector<ChatMessage> early_chat;
+    std::uint32_t next_chat_request{};
     Clock::time_point deadline{};
     Clock::time_point next_state{};
     bool ticking = false;

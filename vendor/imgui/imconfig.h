@@ -19,7 +19,9 @@
 
 //---- Define attributes of all API symbols declarations, e.g. for DLL under Windows
 // Using dear imgui via a shared library is not recommended, because of function call overhead and because we don't guarantee backward nor forward ABI compatibility.
-#if defined(MP_GAME_BUILD)
+#if defined(MP_IMGUI_STATIC)
+#define IMGUI_API
+#elif defined(MP_GAME_BUILD)
 #define IMGUI_API __declspec(dllexport)
 #else
 #define IMGUI_API __declspec(dllimport)

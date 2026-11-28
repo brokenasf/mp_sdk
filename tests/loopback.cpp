@@ -154,9 +154,10 @@ void session()
 
     raw_rejection(server, mp::wire::pack(mp::wire::Hello{1, "version"}), mp::Error::incompatible_protocol);
     raw_rejection(server, mp::wire::pack(mp::wire::Hello{2, "version"}), mp::Error::incompatible_protocol);
+    raw_rejection(server, mp::wire::pack(mp::wire::Hello{3, "version"}), mp::Error::incompatible_protocol);
     raw_rejection(server, mp::wire::pack(mp::wire::Hello{mp::protocol_version, ""}), mp::Error::invalid_nickname);
     raw_rejection(server, mp::wire::pack(mp::wire::Hello{mp::protocol_version, "blocked"}), mp::Error::denied);
-    raw_rejection(server, mp::wire::pack(mp::wire::ChatRequest{"early"}), mp::Error::invalid_packet);
+    raw_rejection(server, mp::wire::pack(mp::wire::ChatRequest{1, "early"}), mp::Error::invalid_packet);
     CHECK(joined.empty() && left.empty());
 
     mp::PacketRegistry client_packets;
@@ -269,6 +270,11 @@ void malformed_session()
                     messages.push_back(reply.message.text);
                     break;
                 }
+                case mp::wire::Kind::chat_result: {
+                    mp::wire::ChatReply reply;
+                    CHECK(mp::wire::unpack(reader, reply) && reply.result.request == 1 && !reply.result.error);
+                    break;
+                }
                 case mp::wire::Kind::world_changed: {
                     mp::wire::WorldChanged world;
                     CHECK(mp::wire::unpack(reader, world));
@@ -294,7 +300,7 @@ void malformed_session()
     CHECK(errors == std::vector{mp::Error::invalid_packet} && messages.empty());
     CHECK(server.metrics().rejections[invalid_packet] == 1 && server.metrics().active_players == 1);
 
-    send(mp::wire::Channel::chat, mp::wire::pack(mp::wire::ChatRequest{"still connected"}));
+    send(mp::wire::Channel::chat, mp::wire::pack(mp::wire::ChatRequest{1, "still connected"}));
     run(pump, [&] { return !messages.empty(); });
     CHECK(messages == std::vector<std::string>{"still connected"});
 

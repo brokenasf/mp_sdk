@@ -49,9 +49,14 @@
     <IncludePath>$(ProjectDir);$(ProjectDir)..\sdk\include;$(IncludePath)</IncludePath>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
-    <OutDir>$(ProjectDir)..\x64\$(Configuration)\</OutDir>
+    <OutDir>$(ProjectDir)..\release\</OutDir>
     <IntDir>$(ProjectDir)x64\$(Configuration)\obj\</IntDir>
     <IncludePath>$(ProjectDir);$(ProjectDir)..\sdk\include;$(IncludePath)</IncludePath>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(LauncherTestHooks)'=='true'">
+    <OutDir>$(ProjectDir)..\build\launcher-ui-test\$(Configuration)\</OutDir>
+    <IntDir>$(ProjectDir)..\build\launcher-ui-test\$(Configuration)\obj\</IntDir>
+    <LauncherTestDefine>MP_LAUNCHER_TEST_HOOKS;</LauncherTestDefine>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
@@ -59,8 +64,8 @@
       <SDLCheck>true</SDLCheck>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp17</LanguageStandard>
-      <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <PreprocessorDefinitions Condition="'$(Configuration)'=='Release'">NDEBUG;WIN32_LEAN_AND_MEAN;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>$(LauncherTestDefine)WIN32_LEAN_AND_MEAN;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions Condition="'$(Configuration)'=='Release'">$(LauncherTestDefine)NDEBUG;WIN32_LEAN_AND_MEAN;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebug</RuntimeLibrary>
@@ -68,7 +73,8 @@
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
-      <AdditionalOptions Condition="'$(Configuration)'=='Release'">/PDBALTPATH:%_PDB% %(AdditionalOptions)</AdditionalOptions>
+      <ProgramDatabaseFile Condition="'$(Configuration)'=='Release'">$(IntDir)$(TargetName).pdb</ProgramDatabaseFile>
+      <AdditionalOptions Condition="'$(Configuration)'=='Release'">/PDBALTPATH:%_PDB% /ILK:"$(IntDir)$(TargetName).ilk" %(AdditionalOptions)</AdditionalOptions>
       <AdditionalDependencies>WebView2LoaderStatic.lib;Winhttp.lib;Shell32.lib;Shlwapi.lib;Ole32.lib;Dwmapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <EnableUAC>true</EnableUAC>
     </Link>
@@ -95,6 +101,7 @@
     <ClInclude Include="app\log.hpp" />
     <ClInclude Include="platform\settings.hpp" />
     <ClInclude Include="platform\download.hpp" />
+    <ClInclude Include="platform\cancellation.hpp" />
     <ClInclude Include="app\webview_host.hpp" />
     <ClInclude Include="app\window.hpp" />
   </ItemGroup>

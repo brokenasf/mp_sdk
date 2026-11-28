@@ -104,7 +104,7 @@ mp_result prepare(HMODULE image, const mp_native_patch* patches, uint32_t count,
                 protection != PAGE_WRITECOPY) return MP_INVALID_ARGUMENT;
 
             const auto offset = first - reinterpret_cast<uintptr_t>(region.BaseAddress);
-            const auto size = (std::min)(end - first, region.RegionSize - offset);
+            const auto size = (std::min)(end - first, static_cast<uintptr_t>(region.RegionSize) - offset);
             const auto index = patch.size - (end - first);
             if (!size || std::memcmp(bytes, patch.expected + index, size) != 0)
                 return MP_PATCH_MISMATCH;

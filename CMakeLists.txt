@@ -9,8 +9,25 @@ set(mp_sdk_include "${CMAKE_CURRENT_SOURCE_DIR}/sdk/include")
 
 add_subdirectory(core)
 add_subdirectory(client)
+if(WIN32)
+    target_link_libraries(mp_chat_dx11 PUBLIC mp::client)
+    target_link_libraries(mp_chat_opengl PUBLIC mp::client)
+endif()
 add_subdirectory(server)
 add_subdirectory(sdk/examples)
+mp_stage_release(release_client "." mp_headless mp_game)
+mp_stage_release(release_server "." server_dedicated)
+
+if(CMAKE_VS_MSBUILD_COMMAND AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+    add_custom_target(launcher
+        COMMAND "${CMAKE_VS_MSBUILD_COMMAND}" "${PROJECT_SOURCE_DIR}/launcher/launcher.vcxproj"
+            /p:Configuration=Release /p:Platform=x64 /verbosity:minimal
+        VERBATIM)
+endif()
+
+if(WIN32 AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "X86")
+    add_subdirectory(adapters/hotline_miami)
+endif()
 if(BUILD_TESTING)
     add_subdirectory(tests)
 endif()

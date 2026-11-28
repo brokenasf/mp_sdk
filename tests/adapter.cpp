@@ -5,11 +5,15 @@
 
 #ifdef _WIN32
 #  include <mp/adapter/windows_launch.hpp>
+#  include <mp/client/imgui_chat.hpp>
+#  include <GL/gl.h>
 #endif
 #include <mp/server/server_session.hpp>
 
 #include <chrono>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -83,6 +87,159 @@ void loopback(const std::filesystem::path& path, mp::MovementMode mode, bool sup
     server.stop();
 }
 
+#ifdef _WIN32
+void opengl_chat(mp::AdapterClient& client)
+{
+    const auto window = CreateWindowExW(0, L"STATIC", L"", WS_OVERLAPPEDWINDOW,
+        0, 0, 640, 480, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    CHECK(window);
+    RECT client_area{};
+    CHECK(GetClientRect(window, &client_area));
+    const auto surface = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE,
+        0, 0, client_area.right, client_area.bottom, window, nullptr, GetModuleHandleW(nullptr), nullptr);
+    CHECK(surface);
+    const auto dc = GetDC(surface);
+    CHECK(dc);
+    PIXELFORMATDESCRIPTOR format{};
+    format.nSize = sizeof(format);
+    format.nVersion = 1;
+    format.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+    format.iPixelType = PFD_TYPE_RGBA;
+    format.cColorBits = 24;
+    const auto selected = ChoosePixelFormat(dc, &format);
+    CHECK(selected && SetPixelFormat(dc, selected, &format));
+    const auto context = wglCreateContext(dc);
+    CHECK(context && !wglGetCurrentContext());
+    ShowWindow(window, SW_SHOWNOACTIVATE);
+
+    mp::OpenGLChatOverlay chat;
+    CHECK(chat.render(window, dc, client, context));
+    CHECK(!wglGetCurrentContext());
+    CHECK(chat.message(window, WM_KEYDOWN, 'T', 1, client));
+    CHECK(chat.capturing(client));
+    CHECK(wglMakeCurrent(dc, context));
+    glClearColor(1, 0, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    unsigned char pixel[4]{};
+    glReadBuffer(GL_BACK);
+    glReadPixels(100, 100, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+    CHECK(pixel[0] == 255 && pixel[2] == 255);
+    glDrawBuffer(GL_NONE);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    CHECK(chat.render(window, dc, client, context));
+    GLint draw_buffer{};
+    glGetIntegerv(GL_DRAW_BUFFER, &draw_buffer);
+    CHECK(draw_buffer == GL_NONE);
+    GLboolean color_mask[4]{};
+    glGetBooleanv(GL_COLOR_WRITEMASK, color_mask);
+    CHECK(!color_mask[0] && !color_mask[1] && !color_mask[2] && !color_mask[3]);
+    glReadPixels(100, 100, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+    CHECK(pixel[0] < 128 && pixel[2] < 128);
+    CHECK(wglMakeCurrent(nullptr, nullptr));
+    CHECK(chat.message(window, WM_KEYDOWN, VK_ESCAPE, 1, client));
+    CHECK(!chat.capturing(client));
+    chat.shutdown();
+    CHECK(!wglGetCurrentContext() && wglDeleteContext(context));
+    ReleaseDC(surface, dc);
+    DestroyWindow(window);
+}
+#endif
+
+void chat_loopback(const std::filesystem::path& path)
+{
+    struct Rules : mp::ServerRules {
+        bool allow_chat(const mp::PlayerInfo&, std::string_view text) override { return text != "denied"; }
+    };
+    mp::ServerConfig config;
+    config.bind = "127.0.0.1";
+    config.port = 0;
+    mp::ServerSession server(config, std::make_unique<Rules>());
+    CHECK(server.start());
+    unsigned callbacks{};
+    std::vector<mp::ChatMessage> received;
+    mp::PlayerId receiver{};
+    mp::ClientCallbacks events;
+    events.chat = [&](const mp::ChatMessage&) { ++callbacks; };
+    mp::ClientCallbacks receiver_events;
+    receiver_events.connected = [&](const mp::SessionInfo& session) { receiver = session.player; };
+    receiver_events.chat = [&](const mp::ChatMessage& message) { received.push_back(message); };
+    mp::AdapterClient left(events);
+    mp::ClientSession right(std::move(receiver_events));
+    std::vector<std::unique_ptr<mp::ClientSession>> senders;
+    CHECK(left.load(path) == MP_OK);
+    CHECK(!left.send_chat("offline"));
+    CHECK(left.connect("127.0.0.1", server.port(), "Left"));
+    CHECK(right.connect("127.0.0.1", server.port(), "Right"));
+    const auto step = [&] {
+        server.tick();
+        left.tick(2);
+        right.tick();
+        for (const auto& sender : senders) sender->tick();
+    };
+    wait_for([&] { return left.chat_available() && receiver; }, step);
+#ifdef _WIN32
+    opengl_chat(left);
+#endif
+    CHECK(!left.send_chat(" "));
+    CHECK(!left.submit_chat(std::string(257, 'x')));
+    CHECK(!left.submit_chat("\xD0"));
+    std::optional<mp::ChatResult> result;
+    const auto wait_for_result = [&] {
+        wait_for([&] {
+            if (!result) result = left.take_chat_result();
+            return result.has_value();
+        }, step);
+        return *std::exchange(result, std::nullopt);
+    };
+    CHECK(left.submit_chat("denied"));
+    CHECK(!left.submit_chat("pending"));
+    const auto denied = wait_for_result();
+    CHECK(denied.error == mp::Error::denied && left.chat_history().empty());
+    const auto hello = std::string(u8"\u041F\u0440\u0438\u0432\u0435\u0442") + std::string(244, '.');
+    CHECK(hello.size() == 256);
+    CHECK(left.submit_chat(hello) && right.send_chat("Hello"));
+    CHECK(left.chat_history().empty());
+    const auto accepted = wait_for_result();
+    CHECK(accepted.request != denied.request && !accepted.error);
+    wait_for([&] { return left.chat_history().size() == 2 && received.size() == 2; }, step);
+    CHECK(callbacks == 2);
+    CHECK(left.chat_history()[0].text == received[0].text);
+    CHECK(left.chat_history()[1].text == received[1].text);
+    CHECK(left.chat_history()[0].text == hello || left.chat_history()[1].text == hello);
+    CHECK(left.submit_chat("too soon"));
+    const auto limited = wait_for_result();
+    CHECK(limited.request != accepted.request && limited.error == mp::Error::rate_limited);
+
+    // Exercise real server limits without waiting a second per message from one sender.
+    for (unsigned i = 0; i < 18; ++i) {
+        auto sender = std::make_unique<mp::ClientSession>();
+        CHECK(sender->connect("127.0.0.1", server.port(), "Sender" + std::to_string(i)));
+        senders.push_back(std::move(sender));
+    }
+    wait_for([&] { return server.metrics().active_players == 20; }, step);
+    for (unsigned batch = 0; batch < 11; ++batch) {
+        const auto previous = received.size();
+        const auto ready = std::chrono::steady_clock::now() + 1050ms;
+        wait_for([&] { return std::chrono::steady_clock::now() >= ready; }, step);
+        for (unsigned i = 0; i < senders.size(); ++i) {
+            CHECK(senders[i]->send_chat("Message " + std::to_string(batch) + "-" + std::to_string(i)));
+        }
+        wait_for([&] { return received.size() == previous + senders.size() && callbacks == received.size(); }, step);
+    }
+    CHECK(received.size() == 200 && left.chat_history().size() == 200);
+    CHECK(right.send_chat("Message 201"));
+    wait_for([&] { return received.size() == 201 && callbacks == 201; }, step);
+    CHECK(left.chat_history().size() == 200);
+    for (std::size_t i = 0; i < left.chat_history().size(); ++i) {
+        CHECK(left.chat_history()[i].text == received[i + 1].text);
+    }
+    const auto generation = left.chat_generation();
+    left.disconnect();
+    CHECK(left.chat_history().empty() && left.chat_generation() != generation && !left.chat_available());
+    CHECK(left.shutdown() == MP_OK);
+    server.stop();
+}
+
 }
 
 int main(int argc, char** argv)
@@ -123,6 +280,7 @@ int main(int argc, char** argv)
 
     loopback(valid, mp::MovementMode::state, true);
     loopback(valid, mp::MovementMode::input, false);
+    chat_loopback(valid);
 #ifndef _WIN32
     // Windows' Sandbox DLL requires the exported data fixture in its own EXE.
     loopback(std::filesystem::u8path(argv[7]), mp::MovementMode::state, true);

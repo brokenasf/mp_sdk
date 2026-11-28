@@ -12,6 +12,15 @@
       }
     },
     {
+      "name": "windows-x86",
+      "inherits": "windows",
+      "architecture": "Win32",
+      "binaryDir": "${sourceDir}/build/windows-x86",
+      "cacheVariables": {
+        "VCPKG_TARGET_TRIPLET": "x86-windows"
+      }
+    },
+    {
       "name": "macos",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/macos",
@@ -43,6 +52,11 @@
   ],
   "buildPresets": [
     {
+      "name": "windows-x86",
+      "inherits": "windows",
+      "configurePreset": "windows-x86"
+    },
+    {
       "name": "windows",
       "configurePreset": "windows",
       "configuration": "Release"
@@ -53,6 +67,11 @@
     }
   ],
   "testPresets": [
+    {
+      "name": "windows-x86",
+      "inherits": "windows",
+      "configurePreset": "windows-x86"
+    },
     {
       "name": "windows",
       "configurePreset": "windows",
