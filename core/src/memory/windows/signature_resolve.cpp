@@ -6,6 +6,7 @@
 #include <cstring>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <new>
 #include <optional>
 #include <psapi.h>
@@ -48,10 +49,20 @@ bool fits(size_t image_size, size_t offset, size_t length)
     return offset <= image_size && length <= image_size - offset;
 }
 
-bool read_memory(const void* source, void* output, size_t length)
+bool allocation_contains(const uint8_t* base, size_t size)
 {
-    SIZE_T read = 0;
-    return ReadProcessMemory(GetCurrentProcess(), source, output, length, &read) && read == length;
+    const auto first = reinterpret_cast<uintptr_t>(base);
+    if (!size || size > (std::numeric_limits<uintptr_t>::max)() - first) return false;
+    const auto end = first + size;
+    for (auto cursor = first; cursor < end;) {
+        MEMORY_BASIC_INFORMATION region{};
+        if (!VirtualQuery(reinterpret_cast<const void*>(cursor), &region, sizeof(region)) ||
+            region.AllocationBase != base || region.BaseAddress != reinterpret_cast<const void*>(cursor) ||
+            !region.RegionSize) return false;
+        if (region.RegionSize >= end - cursor) return true;
+        cursor += region.RegionSize;
+    }
+    return false;
 }
 
 struct loaded_image {
@@ -62,26 +73,42 @@ struct loaded_image {
     bool open(HMODULE module)
     {
         MODULEINFO info{};
-        if (!K32GetModuleInformation(GetCurrentProcess(), module, &info, sizeof(info))) return false;
-        base = static_cast<const uint8_t*>(info.lpBaseOfDll);
-        size = info.SizeOfImage;
+        const bool loader_registered = K32GetModuleInformation(GetCurrentProcess(), module, &info, sizeof(info));
+        if (loader_registered) {
+            base = static_cast<const uint8_t*>(info.lpBaseOfDll);
+            size = info.SizeOfImage;
+        } else {
+            // A host may map a PE into an allocation without using the Windows loader.
+            MEMORY_BASIC_INFORMATION region{};
+            if (!VirtualQuery(module, &region, sizeof(region)) || region.AllocationBase != module ||
+                region.BaseAddress != module || region.State != MEM_COMMIT ||
+                (region.Protect & (PAGE_GUARD | PAGE_NOACCESS))) return false;
+            base = reinterpret_cast<const uint8_t*>(module);
+            size = region.RegionSize;
+        }
 
         IMAGE_DOS_HEADER dos{};
         IMAGE_NT_HEADERS nt{};
-        if (!fits(size, 0, sizeof(dos)) || !read_memory(base, &dos, sizeof(dos)) ||
+        if (!fits(size, 0, sizeof(dos)) || !mp_read_memory(base, &dos, sizeof(dos)) ||
             dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < static_cast<LONG>(sizeof(dos))) return false;
 
         const auto nt_offset = static_cast<size_t>(dos.e_lfanew);
-        if (!fits(size, nt_offset, sizeof(nt)) || !read_memory(base + nt_offset, &nt, sizeof(nt)) ||
+        if (!fits(size, nt_offset, sizeof(nt)) || !mp_read_memory(base + nt_offset, &nt, sizeof(nt)) ||
             nt.Signature != IMAGE_NT_SIGNATURE || nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR_MAGIC ||
             nt.FileHeader.SizeOfOptionalHeader < sizeof(nt.OptionalHeader)) return false;
+
+        if (!loader_registered) {
+            const size_t image_size = nt.OptionalHeader.SizeOfImage;
+            if (!fits(image_size, nt_offset, sizeof(nt)) || !allocation_contains(base, image_size)) return false;
+            size = image_size;
+        }
 
         const size_t offset = nt_offset + offsetof(IMAGE_NT_HEADERS, OptionalHeader) +
                               nt.FileHeader.SizeOfOptionalHeader;
         const size_t length = sizeof(IMAGE_SECTION_HEADER) * nt.FileHeader.NumberOfSections;
         if (!length || !fits(size, offset, length)) return false;
         sections.resize(nt.FileHeader.NumberOfSections);
-        return read_memory(base + offset, sections.data(), length);
+        return mp_read_memory(base + offset, sections.data(), length);
     }
 };
 
@@ -110,7 +137,7 @@ mp_result find_unique(const loaded_image& image, const pattern_bytes& bytes, siz
         if (!(section.Characteristics & IMAGE_SCN_MEM_EXECUTE) || length < bytes.size()) continue;
         if (!fits(image.size, offset, length)) return MP_RUNTIME_ERROR;
         contents.resize(length);
-        if (!read_memory(image.base + offset, contents.data(), length)) return MP_RUNTIME_ERROR;
+        if (!mp_read_memory(image.base + offset, contents.data(), length)) return MP_RUNTIME_ERROR;
 
         const auto first = contents.cbegin();
         const auto end = first + (length - bytes.size() + anchor_offset + anchor_size);
@@ -153,7 +180,7 @@ mp_result resolve(HMODULE module, const mp_signature& signature, void** address)
     if (signature.kind == MP_SIGNATURE_RIP_RELATIVE) {
         const size_t operand = match + signature.displacement_offset;
         int32_t displacement = 0;
-        if (!read_memory(image.base + operand, &displacement, sizeof(displacement))) return MP_RUNTIME_ERROR;
+        if (!mp_read_memory(image.base + operand, &displacement, sizeof(displacement))) return MP_RUNTIME_ERROR;
         const auto target = static_cast<int64_t>(operand + sizeof(displacement)) + displacement;
         if (target < 0 || static_cast<uint64_t>(target) >= image.size) return MP_SIGNATURE_OUT_OF_RANGE;
         match = static_cast<size_t>(target);

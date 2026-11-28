@@ -4,6 +4,7 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <cstdio>
 
@@ -16,6 +17,8 @@ __declspec(allocate(".mptest")) extern const unsigned char signature_fixture[] =
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
+#include <new>
 #include <string>
 #include <thread>
 
@@ -55,6 +58,64 @@ bool test_signatures()
     REQUIRE(mp_resolve_signature(module, &ambiguous, &found) == MP_SIGNATURE_AMBIGUOUS && !found);
     REQUIRE(mp_resolve_signature(module, &missing, &found) == MP_SIGNATURE_NOT_FOUND && !found);
     REQUIRE(mp_resolve_signature(module, &invalid, &found) == MP_INVALID_ARGUMENT && !found);
+    return true;
+}
+
+bool test_mapped_image_signatures()
+{
+    SYSTEM_INFO system{};
+    GetSystemInfo(&system);
+    const auto page_size = system.dwPageSize;
+    const auto image_size = page_size * 2;
+    const auto release = [](unsigned char* base) { VirtualFree(base, 0, MEM_RELEASE); };
+    const std::unique_ptr<unsigned char, decltype(release)> allocation(
+        static_cast<unsigned char*>(VirtualAlloc(nullptr, image_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)),
+        release);
+    REQUIRE(allocation);
+    auto* base = allocation.get();
+    auto* dos = new (base) IMAGE_DOS_HEADER{};
+    dos->e_magic = IMAGE_DOS_SIGNATURE;
+    dos->e_lfanew = sizeof(*dos);
+    auto* nt = new (base + dos->e_lfanew) IMAGE_NT_HEADERS{};
+    nt->Signature = IMAGE_NT_SIGNATURE;
+    nt->FileHeader.NumberOfSections = 1;
+    nt->FileHeader.SizeOfOptionalHeader = sizeof(nt->OptionalHeader);
+    nt->OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR_MAGIC;
+    nt->OptionalHeader.SizeOfImage = image_size;
+    auto* section = new (nt + 1) IMAGE_SECTION_HEADER{};
+    section->VirtualAddress = page_size;
+    section->Misc.VirtualSize = sizeof(signature_fixture);
+    section->Characteristics = IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE;
+    auto* code = base + page_size;
+    std::copy_n(signature_fixture, sizeof(signature_fixture), code);
+    DWORD old_protection{};
+    REQUIRE(VirtualProtect(code, page_size, PAGE_EXECUTE_READ, &old_protection));
+
+    const auto module = reinterpret_cast<HMODULE>(base);
+    const mp_signature fixed{"mapped image", "62 BD 48 ? F8 22 E6 51", MP_SIGNATURE_FUNCTION, 0};
+    const mp_signature ambiguous{"mapped image duplicate", "71 92 A4 CD", MP_SIGNATURE_FUNCTION, 0};
+    void* found = nullptr;
+    REQUIRE(mp_resolve_signature(module, &fixed, &found) == MP_OK && found == code);
+    REQUIRE(mp_resolve_signature(module, &ambiguous, &found) == MP_SIGNATURE_AMBIGUOUS && !found);
+    nt->OptionalHeader.SizeOfImage += page_size;
+    REQUIRE(mp_resolve_signature(module, &fixed, &found) == MP_RUNTIME_ERROR && !found);
+    return true;
+}
+
+bool test_cancel_mapped_hooks()
+{
+    constexpr uint64_t group = 43;
+    const mp_mapped_image_key absent{0, 0, 1, 0};
+    const mp_signature_hook hooks[]{
+        {{"absent image", "62 BD 48", MP_SIGNATURE_FUNCTION, 0}, reinterpret_cast<void*>(detour), nullptr}
+    };
+    HMODULE image{};
+    REQUIRE(mp_start_mapped_image_hooks(group, &absent, hooks, 1, &image) == MP_OK);
+    REQUIRE(mp_start_mapped_image_hooks(group, &absent, hooks, 1, &image) == MP_BUSY);
+    REQUIRE(mp_stop_mapped_image_hooks(group) == MP_OK && !image);
+    REQUIRE(mp_stop_mapped_image_hooks(group) == MP_OK);
+    REQUIRE(mp_start_mapped_image_hooks(group, &absent, hooks, 1, &image) == MP_OK);
+    REQUIRE(mp_stop_mapped_image_hooks(group) == MP_OK && !image);
     return true;
 }
 
@@ -245,6 +306,8 @@ bool test_runtime(const std::filesystem::path& directory, bool overlay)
     mp_log("smoke");
     raise_first_chance_exception();
     REQUIRE(test_signatures());
+    REQUIRE(test_mapped_image_signatures());
+    REQUIRE(test_cancel_mapped_hooks());
     REQUIRE(test_hooks());
     REQUIRE(test_patches());
     if (overlay) REQUIRE(test_imgui());

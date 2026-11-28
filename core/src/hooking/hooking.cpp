@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <mutex>
 #include <new>
 #include <vector>
 
@@ -16,6 +17,7 @@ struct installed_hook {
     char name[128];
 };
 
+std::mutex hooks_mutex;
 std::vector<installed_hook> installed;
 bool initialized = false;
 
@@ -60,6 +62,7 @@ bool remove_from(size_t first)
 namespace mp::windows {
 bool start_hooks()
 {
+    const std::lock_guard lock(hooks_mutex);
     if (initialized) return true;
     initialized = check(MH_Initialize(), "initialize");
     return initialized;
@@ -67,10 +70,31 @@ bool start_hooks()
 
 bool stop_hooks()
 {
+    const std::lock_guard lock(hooks_mutex);
     if (!initialized) return true;
     if (!remove_from(0) || !check(MH_Uninitialize(), "uninitialize")) return false;
     initialized = false;
     return true;
+}
+mp_result enable_hook_group(uint64_t group)
+{
+    const std::lock_guard lock(hooks_mutex);
+    if (!initialized) return MP_RUNTIME_ERROR;
+    bool found = false;
+    for (const auto& hook : installed) {
+        if (hook.group != group) continue;
+        found = true;
+        const hook_scope scope(hook.name);
+        const auto status = MH_EnableHook(hook.target);
+        if (status == MH_ERROR_ENABLED || check(status, "enable", hook.name)) continue;
+
+        bool rolled_back = true;
+        for (const auto& member : installed) {
+            if (member.group == group && !disable(member)) rolled_back = false;
+        }
+        return rolled_back ? MP_RUNTIME_ERROR : MP_HOOK_CLEANUP_ERROR;
+    }
+    return found ? MP_OK : MP_INVALID_ARGUMENT;
 }
 }
 
@@ -81,6 +105,7 @@ mp_result MP_CALL mp_install_hooks(const mp_native_hook* hooks, uint32_t count)
 
 mp_result MP_CALL mp_install_hook_group(uint64_t group, const mp_native_hook* hooks, uint32_t count)
 {
+    const std::lock_guard lock(hooks_mutex);
     if (!initialized) return MP_RUNTIME_ERROR;
     if (!hooks || !count) return MP_INVALID_ARGUMENT;
 
@@ -126,6 +151,7 @@ mp_result MP_CALL mp_install_hook_group(uint64_t group, const mp_native_hook* ho
 
 mp_result MP_CALL mp_remove_hook(void* target)
 {
+    const std::lock_guard lock(hooks_mutex);
     if (!initialized) return MP_RUNTIME_ERROR;
     if (!target) return MP_INVALID_ARGUMENT;
 
@@ -137,6 +163,7 @@ mp_result MP_CALL mp_remove_hook(void* target)
 
 mp_result MP_CALL mp_disable_hook_group(uint64_t group)
 {
+    const std::lock_guard lock(hooks_mutex);
     if (!initialized) return MP_RUNTIME_ERROR;
     bool ok = true;
     for (size_t i = installed.size(); i > 0; --i) {
@@ -148,6 +175,7 @@ mp_result MP_CALL mp_disable_hook_group(uint64_t group)
 
 mp_result MP_CALL mp_remove_hook_group(uint64_t group)
 {
+    const std::lock_guard lock(hooks_mutex);
     if (!initialized) return MP_RUNTIME_ERROR;
     bool ok = true;
     for (size_t i = installed.size(); i > 0; --i) {

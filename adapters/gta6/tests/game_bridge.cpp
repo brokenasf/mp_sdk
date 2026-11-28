@@ -4,11 +4,13 @@
 #include <windows.h>
 
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <source_location>
 #include <thread>
 
 namespace {
@@ -34,6 +36,8 @@ struct Game {
     bool released{};
     unsigned denied{};
     unsigned delayed_vehicle_load{2};
+    unsigned delayed_player_load{};
+    unsigned local_resets{};
 
     gta6_game_v1 bridge()
     {
@@ -47,8 +51,13 @@ struct Game {
             },
             [](void*) -> gta6_handle { return 1; },
             [](void* context, std::uint32_t id, const mp_adapter_state* state, gta6_handle* handle) -> int {
+                auto& game = *static_cast<Game*>(context);
+                if (game.delayed_player_load) {
+                    --game.delayed_player_load;
+                    return GTA6_GAME_PENDING;
+                }
                 *handle = std::uint64_t{id} + 1;
-                static_cast<Game*>(context)->actors[*handle].state = *state;
+                game.actors[*handle].state = *state;
                 return GTA6_GAME_READY;
             },
             [](void* context, std::uint32_t id, std::uint64_t model,
@@ -74,7 +83,15 @@ struct Game {
                 return GTA6_GAME_READY;
             },
             [](void* context, gta6_handle handle, const mp_adapter_state* state) {
-                static_cast<Game*>(context)->actors.at(handle).state = *state;
+                auto& game = *static_cast<Game*>(context);
+                if (handle == 1) {
+                    game.player = *state;
+                    ++game.local_resets;
+                } else {
+                    auto& actor = game.actors.at(handle);
+                    CHECK(!actor.vehicle && !actor.authority);
+                    actor.state = *state;
+                }
             },
             [](void* context, gta6_handle player, gta6_handle vehicle, std::uint8_t seat, int animate) -> int {
                 auto& game = *static_cast<Game*>(context);
@@ -142,7 +159,10 @@ void test_game_bridge(std::uint16_t port, const char* module_path)
     {
         Client alice(*api, port, "game-alice", L"alice-cache");
         Client bob(*api, port, "game-bob", L"bob-cache");
-        const auto wait = [&](auto until, Client* late = nullptr) {
+        alice.game.player.position[0] = 1.0f;
+        bob.game.delayed_player_load = 4;
+        const auto wait = [&](auto until, Client* late = nullptr,
+                              std::source_location from = std::source_location::current()) {
             const auto deadline = std::chrono::steady_clock::now() + 5s;
             while (!until() && std::chrono::steady_clock::now() < deadline) {
                 alice.tick();
@@ -150,11 +170,33 @@ void test_game_bridge(std::uint16_t port, const char* module_path)
                 if (late) late->tick();
                 std::this_thread::sleep_for(2ms);
             }
-            CHECK(until());
+            if (!until()) {
+                std::cerr << "Timed out at " << from.file_name() << ':' << from.line() << '\n';
+                std::exit(1);
+            }
         };
         wait([&] { return alice.ready && bob.ready && alice.game.actors.size() == 1 && bob.game.actors.size() == 1; });
         CHECK(alice.game.population_suppressed && bob.game.population_suppressed);
-        alice.game.chat = "/veh";
+        CHECK(!alice.game.local_resets && !bob.game.local_resets);
+        wait([&] { return bob.game.actors.begin()->second.state.position[0] > 0.9f; });
+
+        alice.game.player.position[0] = 2.0f;
+        alice.game.player.rotation[2] = 1.0f;
+        alice.game.player.rotation[3] = 0.0f;
+        alice.game.player.velocity[0] = 1.0f;
+        alice.game.player.animation = 3;
+        wait([&] {
+            const auto& state = bob.game.actors.begin()->second.state;
+            return state.position[0] > 1.9f && std::abs(state.rotation[2]) > 0.9f &&
+                   state.velocity[0] > 0.9f && state.animation == 3;
+        });
+
+        alice.game.chat = "/testteleport";
+        wait([&] {
+            return alice.game.local_resets == 1 && alice.game.player.position[0] == 1.0f &&
+                   bob.game.actors.size() == 1 && bob.game.actors.begin()->second.state.position[0] < 1.1f;
+        });
+        bob.game.chat = "/veh";
         wait([&] { return alice.game.car && bob.game.car; });
         alice.game.input = gta6_seat_input{alice.game.car, 0, 1};
         wait([&] { return alice.game.local.vehicle == alice.game.car; });

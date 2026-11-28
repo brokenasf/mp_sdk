@@ -1,9 +1,10 @@
 #include "client_adapter.h"
-#include "scarlett_story.hpp"
+#include "../hooking/hooks/hook_story.hpp"
 #include "vehicle_packets.hpp"
 
 #include <mp/adapter/windows_launch.hpp>
 #include <mp/client/client_session.hpp>
+#include <mp/runtime/lifecycle.h>
 
 #include <windows.h>
 #include <shellapi.h>
@@ -13,6 +14,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <utility>
 
@@ -45,7 +47,7 @@ struct Remote {
     mp::Entity entity;
     gta6_handle handle{};
     bool dirty{true};
-    bool authority{};
+    std::optional<bool> authority;
 };
 
 struct Placement {
@@ -104,10 +106,30 @@ public:
         }
         const auto population = game_.suppress_population(game_.context);
         if (population != GTA6_GAME_READY) return population;
-        local_ = game_.local_player(game_.context);
+        const auto current_local = game_.local_player(game_.context);
+        if (current_local != local_) {
+            placed_.erase(local_player_id_);
+            animate_seats_.erase(local_player_id_);
+            if (pending_request_) {
+                pending_request_ = 0;
+                game_.seat_denied(game_.context);
+            }
+            local_ = current_local;
+        }
         if (!local_) return GTA6_GAME_PENDING;
-        update_remotes();
+        if (local_reset_) {
+            place(local_player_id_, local_, {});
+            if (failed_) return GTA6_GAME_FAILED;
+            if (placed_.count(local_player_id_)) return GTA6_GAME_PENDING;
+            game_.apply_state(game_.context, local_, &*local_reset_);
+            local_reset_.reset();
+            next_publish_ = {};
+        }
+        spawn_remotes();
+        if (failed_) return GTA6_GAME_FAILED;
         apply_seats();
+        if (failed_) return GTA6_GAME_FAILED;
+        apply_remote_states();
         poll_input();
         publish_state();
         return failed_ ? GTA6_GAME_FAILED : GTA6_GAME_READY;
@@ -129,6 +151,18 @@ private:
     mp::EntityCallbacks entity_callbacks()
     {
         mp::EntityCallbacks callbacks;
+        callbacks.world_changed = [this](const mp::Entity& local) {
+            // Admission has a generic spawn. The prepared guest ped seeds the first pose.
+            if (local_player_id_) {
+                local_reset_ = state_for_game(local.state);
+                animate_seats_.clear();
+                if (pending_request_) {
+                    pending_request_ = 0;
+                    game_.seat_denied(game_.context);
+                }
+            }
+            local_player_id_ = local.player.id;
+        };
         callbacks.spawned = [this](const mp::Entity& entity) {
             remotes_.try_emplace(entity.id, Remote{entity});
         };
@@ -156,7 +190,6 @@ private:
             [this](mp::PlayerId, const Ready& reply) {
                 acknowledged_ = reply.version == gta6::protocol_version;
                 failed_ = !acknowledged_;
-                local_player_id_ = session_.player();
             });
         add_packet<Vehicle>(registry, vehicle, receive,
             [this](mp::PlayerId, const Vehicle& reply) { vehicles_[reply.entity] = reply; });
@@ -192,42 +225,55 @@ private:
         occupancy_.insert_or_assign(reply.entity, reply);
     }
 
-    void update_remotes()
+    void spawn_remotes()
     {
         for (auto& [id, remote] : remotes_) {
+            if (remote.handle) continue;
             const auto state = state_for_game(remote.entity.state);
             const bool is_player = remote.entity.kind == mp::EntityKind::player;
-            if (!remote.handle) {
-                int result{};
-                gta6_handle handle{};
-                if (is_player) {
-                    result = game_.spawn_player(game_.context, id, &state, &handle);
-                } else {
-                    const auto descriptor = vehicles_.find(id);
-                    if (descriptor == vehicles_.end()) continue;
-                    const auto& car = descriptor->second;
-                    const auto model = std::uint64_t{car.model_high} << 32 | car.model_low;
-                    result = game_.spawn_vehicle(game_.context, id, model, &state, &handle);
+            gta6_handle handle{};
+            int result;
+            if (is_player) {
+                result = game_.spawn_player(game_.context, id, &state, &handle);
+            } else {
+                const auto descriptor = vehicles_.find(id);
+                if (descriptor == vehicles_.end()) continue;
+                const auto& car = descriptor->second;
+                const auto model = std::uint64_t{car.model_high} << 32 | car.model_low;
+                result = game_.spawn_vehicle(game_.context, id, model, &state, &handle);
+            }
+            if (result != GTA6_GAME_PENDING && (result != GTA6_GAME_READY || !handle)) {
+                failed_ = true;
+                return;
+            }
+            if (result != GTA6_GAME_READY) continue;
+            remote.handle = handle;
+            remote.dirty = false;
+        }
+    }
+
+    void apply_remote_states()
+    {
+        const auto driver = placed_.find(local_player_id_);
+        for (auto& [id, remote] : remotes_) {
+            if (!remote.handle) continue;
+            if (remote.entity.kind == mp::EntityKind::player) {
+                if (placed_.count(remote.entity.player.id)) continue;
+            } else {
+                const auto seats = occupancy_.find(id);
+                const bool authority = driver != placed_.end() && driver->second.entity == id &&
+                    driver->second.seat == 0 && seats != occupancy_.end() &&
+                    seats->second.occupants[0] == local_player_id_;
+                if (!remote.authority || *remote.authority != authority) {
+                    remote.authority = authority;
+                    game_.set_vehicle_authority(game_.context, remote.handle, authority);
                 }
-                if (result == GTA6_GAME_FAILED || (result == GTA6_GAME_READY && !handle)) {
-                    failed_ = true;
-                    return;
-                }
-                if (result != GTA6_GAME_READY) continue;
-                remote.handle = handle;
-                remote.dirty = false;
-                if (!is_player) game_.set_vehicle_authority(game_.context, remote.handle, 0);
+                if (authority) continue;
             }
-            const auto seats = occupancy_.find(id);
-            const bool authority = seats != occupancy_.end() && seats->second.occupants[0] == session_.player();
-            if (authority != remote.authority) {
-                remote.authority = authority;
-                game_.set_vehicle_authority(game_.context, remote.handle, authority);
-            }
-            if (remote.dirty && !authority && (!is_player || !placed_.count(remote.entity.player.id))) {
-                game_.apply_state(game_.context, remote.handle, &state);
-                remote.dirty = false;
-            }
+            if (!remote.dirty) continue;
+            const auto state = state_for_game(remote.entity.state);
+            game_.apply_state(game_.context, remote.handle, &state);
+            remote.dirty = false;
         }
     }
 
@@ -236,6 +282,10 @@ private:
         const auto previous = placed_.find(player);
         if (previous == placed_.end() && !desired.vehicle) return;
         if (previous != placed_.end() && previous->second == desired) return;
+        if (!handle) return;
+        if (desired.vehicle && std::any_of(placed_.begin(), placed_.end(), [&](const auto& entry) {
+                return entry.first != player && entry.second == desired;
+            })) return;
         const bool animate = animate_seats_.count(player) != 0;
         const auto result = game_.set_seat(game_.context, handle, desired.vehicle, desired.seat, animate);
         if (result == GTA6_GAME_FAILED) failed_ = true;
@@ -256,11 +306,26 @@ private:
                 if (player) desired[player] = {id, remote->second.handle, seat};
             }
         }
-        place(session_.player(), local_, desired[session_.player()]);
+        const auto detach = [&](mp::PlayerId player, gta6_handle handle) {
+            const auto current = placed_.find(player);
+            if (current != placed_.end() && current->second != desired[player])
+                place(player, handle, {});
+        };
+        detach(local_player_id_, local_);
         for (const auto& [id, remote] : remotes_) {
+            if (remote.entity.kind == mp::EntityKind::player) detach(remote.entity.player.id, remote.handle);
+        }
+        const auto attach = [&](mp::PlayerId player, gta6_handle handle) {
+            // An unfinished exit must complete before this actor can change seats.
+            if (!placed_.count(player)) place(player, handle, desired[player]);
+        };
+        if (failed_) return;
+        attach(local_player_id_, local_);
+        for (const auto& [id, remote] : remotes_) {
+            if (failed_) return;
             if (remote.entity.kind != mp::EntityKind::player || !remote.handle) continue;
             const auto player = remote.entity.player.id;
-            place(player, remote.handle, desired[player]);
+            attach(player, remote.handle);
             known_players_.insert(player);
         }
     }
@@ -305,7 +370,9 @@ private:
         const auto placed = placed_.find(session_.player());
         if (placed == placed_.end() || placed->second.seat != 0) return;
         const auto& placement = placed->second;
-        const auto& seats = occupancy_.at(placement.entity);
+        const auto snapshot = occupancy_.find(placement.entity);
+        if (snapshot == occupancy_.end()) return;
+        const auto& seats = snapshot->second;
         if (seats.occupants[0] != session_.player() ||
             game_.read_state(game_.context, placement.vehicle, &state) != GTA6_GAME_READY) return;
         if (driver_entity_ != placement.entity || driver_generation_ != seats.driver_generation) {
@@ -319,6 +386,8 @@ private:
 
     void remove(const Remote& remote)
     {
+        if (remote.entity.kind == mp::EntityKind::object && remote.handle && remote.authority.value_or(false))
+            game_.set_vehicle_authority(game_.context, remote.handle, 0);
         if (remote.entity.kind == mp::EntityKind::player) {
             placed_.erase(remote.entity.player.id);
             known_players_.erase(remote.entity.player.id);
@@ -354,6 +423,7 @@ private:
     bool ready_sent_{};
     bool acknowledged_{};
     gta6_handle local_{};
+    std::optional<mp_adapter_state> local_reset_;
     mp::PlayerId local_player_id_{};
     std::uint32_t next_request_{1};
     std::uint32_t pending_request_{};
@@ -429,7 +499,7 @@ extern "C" MP_ADAPTER_EXPORT DWORD WINAPI OrvexInitialize(void* parameter) noexc
         if (!options) return MP_INVALID_ARGUMENT;
         std::lock_guard<std::mutex> lock(launch_mutex);
         if (launch) return MP_BUSY;
-        const auto hook_result = gta6::start_scarlett_story_hook();
+        const auto hook_result = gta6::c_hook_story::hook();
         if (hook_result != MP_OK) return hook_result;
         launch = std::move(options);
         return MP_OK;
@@ -468,6 +538,6 @@ extern "C" MP_ADAPTER_EXPORT void MP_CALL gta6_launcher_stop()
 {
     stop(std::exchange(launched_client, nullptr));
     std::lock_guard<std::mutex> lock(launch_mutex);
-    gta6::stop_scarlett_story_hook();
+    if (gta6::c_hook_story::shutdown() != MP_OK) mp_log("GTA VI Scarlett: story hook shutdown failed");
     launch.reset();
 }

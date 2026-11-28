@@ -129,6 +129,16 @@ int main(int argc, char** argv)
     walking.velocity[1] = 1.0f;
     CHECK(alice.session.send_local_state(walking));
     wait(pump, [&] { return bob.visible.at(alice.session.local_entity()).position[1] > 0.5f; });
+    auto rejected_walk = walking;
+    rejected_walk.position[1] = 500.0f;
+    CHECK(alice.session.send_local_state(rejected_walk));
+    settle(pump, 350ms);
+    CHECK(bob.visible.at(alice.session.local_entity()).position[1] < 2.0f);
+    rejected_walk = walking;
+    rejected_walk.velocity[0] = 100.0f;
+    CHECK(alice.session.send_local_state(rejected_walk));
+    settle(pump, 350ms);
+    CHECK(bob.visible.at(alice.session.local_entity()).velocity[0] < 1.0f);
     CHECK(alice.session.send_chat("/veh"));
     wait(pump, [&] { return alice.cars.size() == 1 && bob.cars.size() == 1; });
     const auto [id, car] = *alice.cars.begin();

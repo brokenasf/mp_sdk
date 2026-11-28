@@ -35,8 +35,10 @@ if(WIN32)
 
     target_sources(mp_game PRIVATE
         ../hooking/hook_scope.cpp
+        ../hooking/mapped_hooks.cpp
         ../hooking/hooking.cpp
         ../hooking/hooks/hook_dxgi.cpp
+        ../memory/windows/mapped_image.cpp
         ../memory/windows/patch.cpp
         ../memory/windows/signature_resolve.cpp
         ../platform/windows/diagnostics/crash_log.cpp
@@ -79,6 +81,7 @@ if(WIN32)
         "${mp_vendor}/imgui/imgui_stdlib.h" DESTINATION include)
     install(FILES "${mp_sdk_include}/mp/runtime/lifecycle.h"
         "${mp_sdk_include}/mp/runtime/native_hook.h"
+        "${mp_sdk_include}/mp/runtime/memory.h"
         "${mp_sdk_include}/mp/runtime/overlay.h"
         "${mp_sdk_include}/mp/runtime/patch.h"
         "${mp_sdk_include}/mp/runtime/signature.h" DESTINATION include/mp/runtime)

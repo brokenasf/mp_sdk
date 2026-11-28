@@ -1,3 +1,4 @@
+import json
 import shutil
 import subprocess
 import sys
@@ -32,6 +33,22 @@ def main():
         try:
             run(root, client, adapter_dll, "full")
             run(root, client, adapter_dll, "empty")
+            config_file = root / "resources.json"
+            config = json.loads(config_file.read_text(encoding="utf-8"))
+            config["resources"].append("test_sync")
+            config_file.write_text(json.dumps(config), encoding="utf-8")
+            resource = root / "resources" / "test_sync"
+            (resource / "server").mkdir(parents=True)
+            (resource / "resource.json").write_text(json.dumps({
+                "name": "test_sync", "version": "1.0.0", "apiVersion": 1,
+                "server": ["server/main.lua"],
+            }), encoding="utf-8")
+            (resource / "server" / "main.lua").write_text(
+                'assert(mp.commands.add("testteleport", function(player)\n'
+                '    assert(player:teleport(1, 0, 0))\n'
+                'end))\n',
+                encoding="utf-8",
+            )
             run(root, client, adapter_dll, "adapter")
         except Exception:
             for log in root.glob("*.log"):

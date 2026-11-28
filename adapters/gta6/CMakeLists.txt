@@ -1,4 +1,4 @@
-add_library(mp_gta6_client_adapter SHARED src/client/client_adapter.cpp src/client/scarlett_story.cpp)
+add_library(mp_gta6_client_adapter SHARED src/client/client_adapter.cpp src/hooking/hooks/hook_story.cpp)
 mp_configure(mp_gta6_client_adapter)
 target_include_directories(mp_gta6_client_adapter PRIVATE include)
 target_link_libraries(mp_gta6_client_adapter PRIVATE mp::client mp::runtime shell32)

@@ -12,7 +12,9 @@
 #include <cstdio>
 #include <cwchar>
 #include <map>
+#include <memory>
 #include <thread>
+#include <utility>
 
 namespace {
 
@@ -24,6 +26,9 @@ constexpr auto vehicle_limit = mp::max_visible_objects;
 constexpr auto spawn_cooldown = 2s;
 constexpr auto driver_interval = 90ms;
 constexpr float max_vehicle_speed = 100.0f;
+constexpr float max_ped_speed = 18.0f;
+constexpr float ped_position_slack = 2.0f;
+constexpr float rider_position_limit = 20.0f;
 constexpr float seat_distance = 5.0f;
 
 float distance_squared(const std::array<float, 3>& a, const std::array<float, 3>& b)
@@ -46,16 +51,27 @@ struct Car {
 
 struct Peer {
     bool ready{};
+    bool has_pose{};
+    float walk_budget{ped_position_slack};
     Clock::time_point last_spawn{};
     Clock::time_point last_seat{};
     mp::EntityId riding{};
 };
 
 class Server {
+    class MovementRules final : public mp::ServerRules {
+    public:
+        explicit MovementRules(Server& server) : server_(server) {}
+        bool allow_entity_movement(const mp::PlayerInfo& player, const mp::EntityState* previous,
+            const mp::EntityState& proposed, std::chrono::milliseconds elapsed) override;
+    private:
+        Server& server_;
+    };
+
 public:
     Server(mp::ServerConfig config, std::uint64_t model, std::uint8_t seat_count)
         : model_(model), seat_count_(seat_count), position_limit_(config.position_limit),
-          session_(std::move(config), {}, packets(), callbacks()) {}
+          session_(std::move(config), std::make_unique<MovementRules>(*this), packets(), callbacks()) {}
 
     int run(const std::atomic_bool& stopping)
     {
@@ -65,8 +81,14 @@ public:
         }
         std::printf("GTA VI server listening on UDP %u\n", static_cast<unsigned>(session_.port()));
         std::fflush(stdout);
+        auto next_seat_validation = Clock::now();
         while (!stopping.load(std::memory_order_relaxed)) {
             session_.tick();
+            const auto now = Clock::now();
+            if (now >= next_seat_validation) {
+                release_out_of_world_riders();
+                next_seat_validation = now + 50ms;
+            }
             std::this_thread::sleep_for(1ms);
         }
         session_.stop();
@@ -77,7 +99,7 @@ public:
     {
         const auto it = peers_.find(id);
         const auto player = session_.entity(session_.player_entity(id));
-        if (it == peers_.end() || !it->second.ready || !player) return false;
+        if (it == peers_.end() || !it->second.ready || !it->second.has_pose || !player) return false;
 
         const auto now = Clock::now();
         auto& peer = it->second;
@@ -143,14 +165,8 @@ private:
         result.disconnected = [this](const mp::PlayerInfo& player) {
             const auto it = peers_.find(player.id);
             if (it == peers_.end()) return;
-            const auto riding = it->second.riding;
+            release_seat(player.id, it->second);
             peers_.erase(it);
-            if (!riding) return;
-            auto& car = cars_.at(riding);
-            const auto seat = std::find(car.occupancy.occupants.begin(), car.occupancy.occupants.end(), player.id);
-            if (seat != car.occupancy.occupants.end())
-                change_seat(car, static_cast<std::size_t>(seat - car.occupancy.occupants.begin()), 0);
-            broadcast(seats, car.occupancy);
         };
         return result;
     }
@@ -191,6 +207,28 @@ private:
                     session_.update_object(car.descriptor.entity, state);
                 }
             }
+        }
+    }
+
+    void release_seat(mp::PlayerId id, Peer& peer)
+    {
+        if (!peer.riding) return;
+        const auto vehicle = cars_.find(std::exchange(peer.riding, 0));
+        if (vehicle == cars_.end()) return;
+        auto& car = vehicle->second;
+        const auto seat = std::find(car.occupancy.occupants.begin(), car.occupancy.occupants.end(), id);
+        if (seat == car.occupancy.occupants.end()) return;
+        change_seat(car, static_cast<std::size_t>(seat - car.occupancy.occupants.begin()), 0);
+        broadcast(seats, car.occupancy);
+    }
+
+    void release_out_of_world_riders()
+    {
+        for (auto& [id, peer] : peers_) {
+            if (!peer.riding) continue;
+            const auto avatar = session_.entity(session_.player_entity(id));
+            const auto object = session_.entity(peer.riding);
+            if (!avatar || !object || avatar->world != object->world) release_seat(id, peer);
         }
     }
 
@@ -240,12 +278,15 @@ private:
         if (car.occupancy.occupants[0] != id || car.occupancy.driver_generation != update.generation ||
             update.sequence <= car.sequence) return;
 
+        const auto peer = peers_.find(id);
+        if (peer == peers_.end() || !peer->second.ready || peer->second.riding != update.entity) return;
+        const auto player = session_.entity(session_.player_entity(id));
+        const auto old = session_.entity(update.entity);
+        if (!player || !old || player->world != old->world) return;
+
         const auto now = Clock::now();
         if (now - car.last_input < driver_interval) return;
         car.last_input = now;
-        car.sequence = update.sequence;
-        const auto old = session_.entity(update.entity);
-        if (!old) return;
         const auto& state = update.state;
         const float elapsed = std::min(std::chrono::duration<float>(now - car.last_pose).count(), 0.5f);
         const float travel = 2.0f + max_vehicle_speed * elapsed;
@@ -258,7 +299,10 @@ private:
         if (!std::isfinite(norm) || std::abs(norm - 1.0f) > 0.02f ||
             !std::all_of(state.velocity.begin(), state.velocity.end(),
                 [](float value) { return std::isfinite(value); })) return;
-        if (session_.update_object(update.entity, state)) car.last_pose = now;
+        if (session_.update_object(update.entity, state)) {
+            car.sequence = update.sequence;
+            car.last_pose = now;
+        }
     }
 
     std::uint64_t model_;
@@ -268,6 +312,35 @@ private:
     std::map<mp::EntityId, Car> cars_;
     mp::ServerSession session_;
 };
+
+bool Server::MovementRules::allow_entity_movement(const mp::PlayerInfo& player,
+    const mp::EntityState* previous, const mp::EntityState& proposed, std::chrono::milliseconds elapsed)
+{
+    const auto peer = server_.peers_.find(player.id);
+    if (peer == server_.peers_.end() || !peer->second.ready) return false;
+
+    // The shared state decoder has already validated the transform and finite values.
+    if (peer->second.riding) {
+        const auto avatar = server_.session_.entity(server_.session_.player_entity(player.id));
+        const auto vehicle = server_.session_.entity(peer->second.riding);
+        if (!avatar || !vehicle || avatar->world != vehicle->world ||
+            distance_squared(proposed.position, vehicle->state.position) > rider_position_limit * rider_position_limit ||
+            distance_squared(proposed.velocity, {}) > max_vehicle_speed * max_vehicle_speed) return false;
+        peer->second.walk_budget = ped_position_slack;
+    } else {
+        if (distance_squared(proposed.velocity, {}) > max_ped_speed * max_ped_speed) return false;
+        if (previous) {
+            const auto step = std::chrono::duration<float>(elapsed).count();
+            const auto reach = std::min(peer->second.walk_budget + max_ped_speed * step,
+                                        ped_position_slack + max_ped_speed * 0.5f);
+            const auto travel = std::sqrt(distance_squared(proposed.position, previous->position));
+            if (travel > reach) return false;
+            peer->second.walk_budget = reach - travel;
+        }
+    }
+    peer->second.has_pose = true;
+    return true;
+}
 
 Server* running_server{};
 std::atomic_bool stopping{};

@@ -44,7 +44,9 @@ mp_result MP_CALL mp_runtime_shutdown()
     if (overlay_result != MP_OK) return overlay_result;
 
     state = runtime_state::stopping;
+    mp::windows::join_mapped_hook_searches();
     if (!mp::windows::stop_hooks()) return MP_RUNTIME_ERROR;
+    mp::windows::release_mapped_hook_groups();
     if (!mp::windows::stop_patches()) return MP_PATCH_CLEANUP_ERROR;
     if (!mp::windows::stop_crash_reporting()) return MP_RUNTIME_ERROR;
 

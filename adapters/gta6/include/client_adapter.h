@@ -28,6 +28,9 @@ typedef struct gta6_game_v1 {
     int (MP_CALL *spawn_vehicle)(void*, uint32_t, uint64_t, const mp_adapter_state*, gta6_handle*);
     void (MP_CALL *remove_remote)(void*, uint32_t, gta6_handle);
     int (MP_CALL *read_state)(void*, gta6_handle, mp_adapter_state*);
+    /* Also receives the local handle for a server teleport/world reset.
+     * Copy state before returning if application is deferred; read_state
+     * on that local handle stays pending until the authoritative reset lands. */
     void (MP_CALL *apply_state)(void*, gta6_handle, const mp_adapter_state*);
     /* A zero vehicle detaches the player. animate is zero for late snapshots. */
     int (MP_CALL *set_seat)(void*, gta6_handle player, gta6_handle vehicle, uint8_t seat, int animate);
