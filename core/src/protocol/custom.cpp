@@ -10,12 +10,14 @@ bool allows(Direction allowed, Direction actual) noexcept
 }
 
 PacketWriter pack_custom(const PacketRegistry& registry, Direction direction,
-                         std::uint16_t id, const std::any& value)
+                         std::uint16_t id, const std::any& value, bool trace)
 {
-    PacketWriter writer;
+    PacketWriter writer(trace);
     const auto* entry = registry.find(id);
-    if (!entry || !allows(entry->direction, direction) ||
-        !writer.u16(id) || !entry->encode(writer, value)) return {};
+    if (!writer.u16(id, "kind") || !entry || !allows(entry->direction, direction) || !entry->encode(writer, value)) {
+        if (!trace) return {};
+        writer.discard();
+    }
     return writer;
 }
 

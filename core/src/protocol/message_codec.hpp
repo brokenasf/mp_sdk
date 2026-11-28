@@ -6,11 +6,14 @@
 namespace mp::wire {
 
 template<class T>
-PacketWriter pack(const T& value)
+PacketWriter pack(const T& value, bool trace = false)
 {
-    PacketWriter writer;
-    writer.u16(static_cast<std::uint16_t>(T::kind));
-    if (!encode(writer, value)) return {};
+    PacketWriter writer(trace);
+    writer.u16(static_cast<std::uint16_t>(T::kind), "kind");
+    if (!encode(writer, value)) {
+        if (!trace) return {};
+        writer.discard();
+    }
     return writer;
 }
 

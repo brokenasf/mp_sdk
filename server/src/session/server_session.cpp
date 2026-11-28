@@ -4,7 +4,7 @@
 
 #include "protocol/custom.hpp"
 #include "protocol/message_codec.hpp"
-#include "protocol/messages/welcome.hpp"
+#include "protocol/utf8.hpp"
 #include "protocol/validation.hpp"
 
 #include <cmath>
@@ -41,13 +41,25 @@ bool ServerSession::start()
 {
     auto& session = *impl_;
     const auto& config = session.config;
-    if (session.running || session.ticking || !config.capacity || config.capacity > max_players ||
+    if (session.running || session.ticking) return false;
+    session.diagnostic.clear();
+    session.log.open(config.log_file);
+    const auto fail = [&session](std::string_view reason) {
+        session.diagnostic = reason;
+        session.log.write("server", reason);
+        session.log.close();
+        return false;
+    };
+    session.log.write("server", "Starting");
+    session.transport.set_packet_log(config.trace_packets ? &session.log : nullptr);
+    if (!config.capacity || config.capacity > max_players ||
         !valid_snapshot_rate(config.snapshots_per_second) ||
         (config.movement_mode != MovementMode::state &&
          (config.movement_mode != MovementMode::input || !config.simulate_input)) ||
         (config.streaming_radius && (!std::isfinite(*config.streaming_radius) || *config.streaming_radius <= 0)) ||
-        !std::isfinite(config.position_limit) || config.position_limit <= 0 ||
-        !session.transport.listen(config.bind, config.port, config.capacity + handshake_slots)) return false;
+        !std::isfinite(config.position_limit) || config.position_limit <= 0) return fail("Invalid server configuration");
+    if (!session.transport.listen(config.bind, config.port, config.capacity + handshake_slots,
+                                  session.resources.configured())) return fail("Unable to listen");
     session.peers.reserve(config.capacity + handshake_slots);
     session.players.reserve(config.capacity);
     session.player_candidates.reserve(config.capacity);
@@ -61,6 +73,12 @@ bool ServerSession::start()
     session.sequence = 0;
     session.next_tick = session.next_visibility = session.next_snapshot = ServerClock::now();
     session.running = true;
+    if (session.resources.configured() && !session.start_resources()) {
+        session.log.write("server", session.diagnostic);
+        stop();
+        return false;
+    }
+    session.log.write("server", "Listening on port", std::to_string(session.transport.port()));
     return true;
 }
 
@@ -69,6 +87,7 @@ void ServerSession::tick()
     auto& session = *impl_;
     if (!session.running || session.ticking) return;
     const DispatchScope dispatch(session.ticking);
+    session.poll_resource_reload();
 
     const auto started = ServerClock::now();
     EnetTransport::Event event;
@@ -86,7 +105,8 @@ void ServerSession::tick()
         if (!result) break;
         switch (event.type) {
         case EnetTransport::Event::Type::connected:
-            session.peers.try_emplace(event.peer, event.peer, now + handshake_timeout);
+            session.peers.try_emplace(event.peer, event.peer, now + handshake_timeout)
+                .first->second.resource_capable = event.resources;
             break;
         case EnetTransport::Event::Type::disconnected:
             session.remove(event.peer);
@@ -119,10 +139,14 @@ void ServerSession::stop()
     session.track_udp();
     session.transport.close();
     for (const auto& entry : session.peers) session.retire(entry.second);
+    if (session.scripts) session.scripts->flush_events();
+    session.stop_resources();
     session.peers.clear();
     session.entities.clear();
     session.chat_times.clear();
     session.metrics.max_peer_queue_bytes = 0;
+    session.log.write("server", "Stopped");
+    session.log.close();
 }
 
 bool ServerSession::send_packet(PlayerId id, std::uint16_t kind, const std::any& value)
@@ -131,19 +155,12 @@ bool ServerSession::send_packet(PlayerId id, std::uint16_t kind, const std::any&
     if (!session.running) return false;
     auto* player = session.find(id);
     return player && session.send(*player, wire::Channel::control,
-        wire::pack_custom(session.packets, Direction::server_to_client, kind, value));
+        wire::pack_custom(session.packets, Direction::server_to_client, kind, value, session.config.trace_packets));
 }
 
 EntityId ServerSession::create_object(WorldId world, const EntityState& state, PlayerId owner)
 {
-    auto& session = *impl_;
-    if (!session.running || session.entities.entries().size() - session.players.size() >= max_objects ||
-        !wire::valid_state(state, session.config.position_limit)) return 0;
-    if (owner) {
-        const auto* player = session.find(owner);
-        if (!player || session.entities.find(player->entity)->world != world) return 0;
-    }
-    return session.entities.create(world, EntityKind::object, state, owner);
+    return impl_->create_object(world, state, owner);
 }
 
 std::optional<Entity> ServerSession::entity(EntityId id) const
@@ -161,57 +178,58 @@ EntityId ServerSession::player_entity(PlayerId id) const
 
 bool ServerSession::update_object(EntityId id, const EntityState& state)
 {
-    auto& session = *impl_;
-    auto* entry = session.entities.find(id);
-    if (!session.running || !entry || entry->kind != EntityKind::object ||
-        !wire::valid_state(state, session.config.position_limit)) return false;
-    entry->state = state;
-    return true;
+    return impl_->update_object(id, state);
 }
 
 bool ServerSession::destroy_object(EntityId id)
 {
-    auto& session = *impl_;
-    const auto* entry = session.entities.find(id);
-    if (!session.running || !entry || entry->kind != EntityKind::object) return false;
-    session.entities.erase(id);
-    return true;
+    return impl_->running && impl_->destroy_object(id);
 }
 
 bool ServerSession::set_player_world(PlayerId id, WorldId world, const EntityState& spawn)
 {
+    return impl_->relocate(id, world, spawn, false);
+}
+
+bool ServerSession::teleport_player(PlayerId id, WorldId world, const EntityState& state)
+{
+    return impl_->relocate(id, world, state, true);
+}
+
+bool ServerSession::send_message(PlayerId id, std::string_view message)
+{
+    return impl_->message(id, message);
+}
+
+bool ServerSession::notify_player_death(PlayerId id)
+{
     auto& session = *impl_;
-    auto* player = session.find(id);
-    if (!session.running || !player || !wire::valid_state(spawn, session.config.position_limit)) return false;
-    auto& entry = *session.entities.find(player->entity);
-    if (entry.world == world) return false;
-
-    auto moved = session.describe(player->entity, entry);
-    moved.world = world;
-    moved.state = spawn;
-    const auto generation = entry.world_generation + 1;
-    if (!session.send(*player, wire::Channel::control, wire::pack(wire::WorldChanged{generation, moved}))) {
-        session.close(*player, Error::transport, false);
-        return false;
-    }
-
-    session.entities.erase_owned(id, player->entity);
-    entry.world = world;
-    entry.state = spawn;
-    entry.world_generation = generation;
-    player->visible.clear();
-    player->visibility_tick = 0;
-    player->confirmed = {};
-    player->pending_baseline = {};
-    player->next_baseline_send = {};
-    player->pending.reset();
-    player->last_sequence.reset();
-    player->inputs.clear();
-    player->processed_input = 0;
-    player->state_at = ServerClock::now();
+    const auto* player = session.find(id);
+    if (!session.running || !session.scripts || !player || !session.script_adapter.supports("death")) return false;
+    session.script_event("death", player->entity);
     return true;
 }
 
+bool ServerSession::command(std::string_view line)
+{
+    auto& session = *impl_;
+    if (!session.running || session.ticking || line.size() > max_chat_bytes ||
+        !wire::allowed_text(line) || !valid_utf8(line)) return false;
+    if (line == "resources restart") return restart_resources();
+    if (!session.scripts) return false;
+    const DispatchScope dispatch(session.ticking);
+    const auto result = session.scripts->command(line);
+    session.check_script_health();
+    return result == script::CommandResult::ok;
+}
+
+bool ServerSession::restart_resources()
+{
+    auto& session = *impl_;
+    return session.running && !session.ticking && session.resources.request_reload();
+}
+
+const std::string& ServerSession::diagnostic() const noexcept { return impl_->diagnostic; }
 std::uint16_t ServerSession::port() const noexcept { return impl_->transport.port(); }
 const ServerMetrics& ServerSession::metrics() const noexcept { return impl_->metrics; }
 

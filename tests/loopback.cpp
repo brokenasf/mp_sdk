@@ -9,10 +9,12 @@
 #include "protocol/messages/hello.hpp"
 #include "protocol/messages/movement.hpp"
 #include "protocol/messages/rejection.hpp"
+#include "protocol/messages/resource.hpp"
 #include "protocol/messages/welcome.hpp"
 #include "protocol/messages/snapshot.hpp"
 #include "protocol/messages/visibility.hpp"
 #include "protocol/validation.hpp"
+#include "resources/resource_io.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -716,6 +718,86 @@ void stale_world_packets()
     CHECK(observer.visible.empty() && !observer.spawns.count(5) && !observer.spawns.count(6));
 }
 
+void resource_world_barrier(mp::MovementMode mode)
+{
+    using namespace mp::wire;
+    namespace fs = std::filesystem;
+    struct Temporary {
+        fs::path path = fs::temp_directory_path() / ("mp-world-" + std::to_string(Clock::now().time_since_epoch().count()));
+        ~Temporary() { std::error_code error; fs::remove_all(path, error); }
+    } temporary;
+    const std::string source = R"lua(
+        local player = assert(mp.players.localPlayer())
+        assert(player:getPosition() == 3)
+        for i = 1, 128 do
+            mp.events.on("worldChanged", function() end)
+        end
+        mp.events.on("playerReady", function() mp.log("ready callback") end)
+    )lua";
+    const auto hash = mp::resource::io::sha256(source);
+    const auto catalog = R"({"apiVersion":1,"files":[{"path":"client/main.lua","sha256":")" + hash +
+        R"(","size":)" + std::to_string(source.size()) +
+        R"(}],"resources":[{"name":"test","version":"1","dependencies":[],"capabilities":[],"files":[0],"entryPoints":[0]}]})";
+    WorldClient client([](const mp::EntityState&, const mp::InputCommand&, std::chrono::milliseconds,
+                          mp::EntityState& next) { next.position[0] += 1; return true; });
+    unsigned ready_callback{}, public_ready{}, requests{};
+    mp::ClientResourceOptions options;
+    options.cache_root = temporary.path;
+    options.diagnostic = [&](std::string_view message) {
+        if (message == "ready callback") ++ready_callback;
+    };
+    options.ready = [&] { CHECK(ready_callback == 1); ++public_ready; };
+    CHECK(client.client.configure_resources(std::move(options)));
+    CHECK(client.client.configure_log(temporary.path / "missing" / "client.log"));
+    mp::EnetTransport server;
+    CHECK(server.listen("127.0.0.1", 0, 1, true));
+    CHECK(client.client.connect("127.0.0.1", server.port(), "player"));
+    mp::PeerId peer{};
+    const auto send = [&](Channel channel, const auto& message) {
+        CHECK(server.send(peer, channel, pack(message)) == mp::EnetTransport::Send::sent);
+        server.flush();
+    };
+    mp::Entity local{1, 0, mp::EntityKind::player, {}, {1, "player"}};
+    const auto pump = [&] {
+        mp::EnetTransport::Event event;
+        while (server.poll(event) > 0) {
+            if (event.type != mp::EnetTransport::Event::Type::received) continue;
+            mp::PacketReader reader(event.bytes.data(), event.size);
+            std::uint16_t id{};
+            CHECK(reader.u16(id));
+            switch (static_cast<Kind>(id)) {
+            case Kind::hello:
+                peer = event.peer;
+                send(Channel::control, Welcome{{1, 1}, {0, local}, mode});
+                send(Channel::resources, ResourceCatalogChunk{1, static_cast<std::uint32_t>(catalog.size()), 0, catalog});
+                break;
+            case Kind::resource_file_request:
+                send(Channel::resources, ResourceFileChunk{1, 0, 0, source});
+                break;
+            case Kind::resource_ready:
+                ++requests;
+                send(Channel::resources, ResourceReady{1});
+                break;
+            default: CHECK(false);
+            }
+        }
+        client.client.tick();
+        CHECK(client.errors.empty());
+    };
+    const auto verified = temporary.path / ("127.0.0.1_" + std::to_string(server.port())) / hash;
+    run(pump, [&] { return fs::exists(verified); });
+    for (int i = 0; i < 20; ++i) {
+        pump();
+        std::this_thread::sleep_for(1ms);
+    }
+    CHECK(requests == 0 && public_ready == 0 && ready_callback == 0);
+    local.state.position[0] = 3;
+    send(Channel::control, WorldChanged{1, local});
+    send(Channel::control, ResourceInitialWorld{1, 1});
+    run(pump, [&] { return public_ready == 1; });
+    CHECK(requests == 1 && ready_callback == 1 && client.client.resources_ready());
+}
+
 void baseline_recovery()
 {
     mp::EnetTransport server;
@@ -847,6 +929,8 @@ int main()
     world_replication();
     sync_modes();
     stale_world_packets();
+    resource_world_barrier(mp::MovementMode::state);
+    resource_world_barrier(mp::MovementMode::input);
     baseline_recovery();
     server_baseline_retry();
 }

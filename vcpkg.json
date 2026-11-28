@@ -2,11 +2,19 @@
   "name": "mp-sdk",
   "version-string": "0.1.0",
   "builtin-baseline": "23b8a8e7409c2d6346114a88e834165bde79a51c",
-  "dependencies": ["enet"],
+  "dependencies": [
+    "enet",
+    { "name": "lua", "features": ["cpp"] },
+    "sol2",
+    "nlohmann-json",
+    "openssl"
+  ],
+  "overrides": [
+    { "name": "lua", "version": "5.4.8" }
+  ],
   "features": {
     "json": {
-      "description": "JSON support for game adapters",
-      "dependencies": ["nlohmann-json"]
+      "description": "Compatibility feature for game adapters. JSON is now included by default."
     }
   }
 }

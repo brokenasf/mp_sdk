@@ -39,6 +39,9 @@ struct ServerPlayer {
     RateLimit recovery_limit{1, 2};
     RateLimit receive_limit{96, 64};
     RateLimit movement_limit{tick_hz, 8};
+    RateLimit script_limit{12, 8};
+    std::optional<std::uint64_t> initial_world_events;
+    bool resource_capable{};
     unsigned invalid_packets{};
     bool closing{};
 };

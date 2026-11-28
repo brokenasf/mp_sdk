@@ -10,6 +10,7 @@
 
 #include <memory>
 #include <optional>
+#include <string_view>
 
 namespace mp {
 
@@ -34,6 +35,15 @@ public:
     bool update_object(EntityId id, const EntityState& state);
     bool destroy_object(EntityId id);
     bool set_player_world(PlayerId player, WorldId world, const EntityState& spawn);
+    // Same-world teleports require a peer with the resource extension enabled.
+    bool teleport_player(PlayerId player, WorldId world, const EntityState& state);
+    bool send_message(PlayerId player, std::string_view message);
+    bool notify_player_death(PlayerId player);
+    bool command(std::string_view line);
+    // Reloads the entire configured set asynchronously. A failed mandatory Lua
+    // runtime withdraws the publication; repeat reload to restore admission.
+    bool restart_resources();
+    const std::string& diagnostic() const noexcept;
     std::uint16_t port() const noexcept;
     const ServerMetrics& metrics() const noexcept;
 

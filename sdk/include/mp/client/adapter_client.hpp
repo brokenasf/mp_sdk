@@ -16,6 +16,15 @@ public:
     ~AdapterClient();
 
     mp_result load(const std::filesystem::path& path);
+    // Configure after load and before connect.
+    bool configure_log(const std::filesystem::path& path, bool trace_packets = false);
+    bool configure_resources(ClientResourceOptions options);
+    bool resources_ready() const noexcept;
+    std::uint64_t resource_bytes_received() const noexcept;
+    std::optional<std::string_view> resource_file(std::string_view resource, std::string_view path) const;
+    bool dispatch_key(std::string_view key);
+    // Uses the player-only death contract of ClientSession.
+    bool notify_death(EntityId entity);
     // Use a numeric IPv4 address. Resolve hostnames before entering the game loop.
     bool connect(const std::string& address, std::uint16_t port, std::string nickname);
     void tick(std::uint32_t elapsed_ms);

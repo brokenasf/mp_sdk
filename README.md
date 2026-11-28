@@ -7,6 +7,7 @@
 - [Правила разработки](RULES.md)
 - [Дорожная карта SDK](docs/ROADMAP.md)
 - [C++ SDK игрового мира и Sandbox](docs/world-sdk.md)
+- [Lua SDK, расширения сервера и ресурсы](docs/scripting-sdk.md)
 - [Проверочный EXE](sdk/examples/windows_smoke.cpp)
 - [Отдельная сборка лаунчера](launcher/docs/build.md)
 
@@ -44,4 +45,4 @@ ctest --preset windows
 cmake --install build/windows --config Release --prefix install
 ```
 
-В `install/` будут `bin/mp_game.dll`, `lib/mp_game.lib` и заголовки в `include/`. Пакет CMake подключается через `find_package(mp_sdk CONFIG REQUIRED)`. Манифест vcpkg сохраняет baseline исходного проекта. Для адаптера с nlohmann-json задайте `-DVCPKG_MANIFEST_FEATURES=json` при конфигурации.
+В `install/` будут `bin/mp_game.dll`, `lib/mp_game.lib` и заголовки в `include/`. Пакет CMake подключается через `find_package(mp_sdk CONFIG REQUIRED)`. Манифест vcpkg сохраняет baseline исходного проекта. nlohmann-json входит в основные зависимости SDK.

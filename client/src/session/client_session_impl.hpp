@@ -3,9 +3,12 @@
 #include <mp/client/client_session.hpp>
 
 #include "network/enet/enet_transport.hpp"
+#include "platform/windows/diagnostics/log.hpp"
+#include "protocol/message_codec.hpp"
 #include "players/local_player.hpp"
 #include "players/remote_entity.hpp"
 #include "protocol/messages/snapshot.hpp"
+#include "resources/client_resources.hpp"
 
 #include <chrono>
 #include <deque>
@@ -29,6 +32,7 @@ struct ClientSession::Impl {
     Impl(ClientCallbacks callbacks, PacketRegistry packets, EntityCallbacks entities);
 
     void report(Error error);
+    template<class T> PacketWriter pack(const T& value) const { return wire::pack(value, trace_packets); }
     void finish(std::optional<Error> error = {});
     bool send(wire::Channel channel, const PacketWriter& packet);
     bool receive(wire::Channel channel, const EnetTransport::Event& packet, Clock::time_point now);
@@ -37,6 +41,8 @@ struct ClientSession::Impl {
     void apply(const wire::WorldChanged& world);
     void despawn(EntityId id);
     void clear_remote();
+    std::optional<Entity> script_entity(EntityId entity) const;
+    script::Services script_services();
     void reconcile(const wire::InputState& state);
     bool apply(wire::Snapshot& snapshot, Clock::time_point now);
     bool cache_baseline(wire::Snapshot& snapshot);
@@ -81,6 +87,11 @@ struct ClientSession::Impl {
     Clock::time_point next_state{};
     bool ticking = false;
     bool disconnect_requested = false;
+    Entity local_snapshot;
+    std::filesystem::path log_path = "mp_client.log";
+    bool trace_packets{};
+    Log log;
+    std::unique_ptr<ClientResources> resources;
 };
 
 }

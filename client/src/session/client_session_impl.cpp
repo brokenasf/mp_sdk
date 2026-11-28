@@ -1,4 +1,5 @@
 #include "client_session_impl.hpp"
+#include "protocol/packet_trace.hpp"
 
 #include "protocol/custom.hpp"
 #include "protocol/message_codec.hpp"
@@ -26,6 +27,7 @@ ClientSession::Impl::Impl(ClientCallbacks callbacks, PacketRegistry packets, Ent
 
 void ClientSession::Impl::report(Error error)
 {
+    log.write("client", "Error", error_message(error));
     if (callbacks.error) callbacks.error(error);
 }
 
@@ -35,6 +37,8 @@ void ClientSession::Impl::finish(std::optional<Error> error)
     peer = 0;
     phase = Phase::closing;
     local = {};
+    local_snapshot = {};
+    if (resources) resources->reset();
     mode = MovementMode::state;
     inputs.clear();
     reset_baselines();
@@ -44,6 +48,7 @@ void ClientSession::Impl::finish(std::optional<Error> error)
     next_chat_request = 0;
     clear_remote();
     if (error) report(*error);
+    log.write("client", "Disconnected");
     phase = Phase::idle;
     if (callbacks.disconnected) callbacks.disconnected();
 }
@@ -57,10 +62,11 @@ void ClientSession::Impl::despawn(EntityId id)
 {
     const auto found = remote.find(id);
     if (found == remote.end()) return;
-    const auto player = found->second.player;
+    auto entity = std::move(found->second.entity);
     remote.erase(found);
+    if (resources) resources->emit("entityDestroyed", entity);
     if (entities.despawned) entities.despawned(id);
-    if (player && callbacks.despawned) callbacks.despawned(player);
+    if (entity.player.id && callbacks.despawned) callbacks.despawned(entity.player.id);
 }
 
 void ClientSession::Impl::clear_remote()
@@ -71,6 +77,7 @@ void ClientSession::Impl::clear_remote()
 void ClientSession::Impl::apply(const wire::WorldChanged& world)
 {
     local = {world.local.player.id, world.local.id, world.local.world, world.generation, {}, 0};
+    local_snapshot = world.local;
     inputs.clear();
     processed_input = 0;
     input_state_tick.reset();
@@ -80,6 +87,42 @@ void ClientSession::Impl::apply(const wire::WorldChanged& world)
     predicted = world.local.state;
     local_dirty = mode == MovementMode::input;
     clear_remote();
+}
+
+std::optional<Entity> ClientSession::Impl::script_entity(EntityId entity) const
+{
+    if (!entity) return {};
+    if (entity == local.entity) {
+        auto value = local_snapshot;
+        if (mode == MovementMode::input) value.state = predicted;
+        return value;
+    }
+    const auto found = remote.find(entity);
+    return found != remote.end() ? std::optional<Entity>(found->second.entity) : std::nullopt;
+}
+
+script::Services ClientSession::Impl::script_services()
+{
+    script::Services services;
+    services.entity = [this](EntityId entity) { return script_entity(entity); };
+    services.player_entity = [this](PlayerId player) -> EntityId {
+        if (!player) return {};
+        if (local.id == player) return local.entity;
+        for (const auto& entry : remote) {
+            if (entry.second.entity.player.id == player) return entry.first;
+        }
+        return {};
+    };
+    services.list_entities = [this](std::optional<WorldId> world) {
+        std::vector<Entity> found;
+        if (!local.entity || (world && *world != local.world)) return found;
+        found.reserve(remote.size() + 1);
+        found.push_back(*script_entity(local.entity));
+        for (const auto& entry : remote) found.push_back(entry.second.entity);
+        return found;
+    };
+    services.local_player = [this] { return local.id; };
+    return services;
 }
 
 void ClientSession::Impl::reconcile(const wire::InputState& state)
@@ -110,7 +153,7 @@ bool ClientSession::Impl::apply(const wire::Visibility& message, Clock::time_poi
     std::size_t objects = 0;
     for (const auto& [id, entity] : remote) {
         if (changed.count(id)) continue;
-        if (entity.player) players.insert(entity.player);
+        if (entity.entity.player.id) players.insert(entity.entity.player.id);
         else ++objects;
     }
     for (const auto& entity : message.added) {
@@ -131,9 +174,10 @@ bool ClientSession::Impl::apply(const wire::Visibility& message, Clock::time_poi
     const auto tick = snapshot_clock.observe(message.tick, now);
     for (const auto id : message.removed) despawn(id);
     for (const auto& entity : message.added) {
-        auto& added = remote.emplace(entity.id, RemoteEntity{entity.player.id, {}})
+        auto& added = remote.emplace(entity.id, RemoteEntity{entity, {}})
                           .first->second;
         added.history.push(tick, entity.state);
+        if (resources) resources->emit("entityCreated", entity);
         if (entities.spawned) entities.spawned(entity);
         if (entity.player.id && callbacks.spawned) callbacks.spawned(entity.player);
     }
@@ -178,7 +222,7 @@ bool ClientSession::Impl::cache_baseline(wire::Snapshot& snapshot)
     assembly = {};
     baseline_requested = false;
     return send(wire::Channel::control,
-                wire::pack(wire::BaselineControl{local.world_generation, visibility_tick, baseline.id}));
+                pack(wire::BaselineControl{local.world_generation, visibility_tick, baseline.id}));
 }
 
 bool ClientSession::Impl::apply(wire::Snapshot& snapshot, Clock::time_point now)
@@ -190,7 +234,7 @@ bool ClientSession::Impl::apply(wire::Snapshot& snapshot, Clock::time_point now)
         if (baseline.id && !wire::newer(snapshot.baseline, baseline.id)) return true;
         if (baseline_requested) return true;
         baseline_requested = send(wire::Channel::control,
-                                   wire::pack(wire::BaselineControl{local.world_generation, visibility_tick, 0}));
+                                   pack(wire::BaselineControl{local.world_generation, visibility_tick, 0}));
         return baseline_requested;
     }
     for (auto& sample : snapshot.entities) {
@@ -226,6 +270,7 @@ bool ClientSession::Impl::receive_control(wire::Kind kind, PacketReader& reader,
         snapshots_per_second = welcome.snapshots_per_second;
         apply(welcome.world);
         phase = Phase::active;
+        log.write("client", "Session accepted");
         if (entities.world_changed) entities.world_changed(welcome.world.local);
         if (callbacks.connected) callbacks.connected(welcome.session);
         if (callbacks.chat) {
@@ -235,6 +280,8 @@ bool ClientSession::Impl::receive_control(wire::Kind kind, PacketReader& reader,
         return true;
     }
     if (phase != Phase::active) return false;
+    if (kind == wire::Kind::resource_initial_world)
+        return resources && resources->receive_initial_world(reader, local.world_generation);
     if (kind == wire::Kind::visibility) {
         wire::Visibility visibility;
         return wire::unpack(reader, visibility) && apply(visibility, now);
@@ -243,9 +290,10 @@ bool ClientSession::Impl::receive_control(wire::Kind kind, PacketReader& reader,
         wire::WorldChanged world;
         if (!wire::unpack(reader, world) || world.generation != local.world_generation + 1 ||
             world.local.id != local.entity || world.local.player.id != local.id ||
-            world.local.world == local.world) return false;
+            (world.local.world == local.world && (!resources || !resources->supported()))) return false;
         apply(world);
         if (entities.world_changed) entities.world_changed(world.local);
+        if (resources) resources->emit("worldChanged", world.local);
         return true;
     }
     return wire::dispatch_custom(packets, Direction::server_to_client,
@@ -255,11 +303,15 @@ bool ClientSession::Impl::receive_control(wire::Kind kind, PacketReader& reader,
 bool ClientSession::Impl::receive(wire::Channel channel, const EnetTransport::Event& packet, Clock::time_point now)
 {
     if (packet.size > max_packet_bytes) return false;
-    PacketReader reader(packet.bytes.data(), packet.size);
+    PacketReader reader(packet.bytes.data(), packet.size, trace_packets);
+    const wire::ReceivedPacketTrace trace{trace_packets ? &log : nullptr, channel, packet.peer,
+                                          packet.bytes.data(), packet.size, reader};
     std::uint16_t id;
-    if (!reader.u16(id)) return false;
+    if (!reader.u16(id, "kind")) return false;
     const auto kind = static_cast<wire::Kind>(id);
     if (channel == wire::Channel::control) return receive_control(kind, reader, now);
+    if (channel == wire::Channel::resources)
+        return resources && resources->receive(kind, reader, now);
     if (channel == wire::Channel::chat && kind == wire::Kind::chat_result) {
         wire::ChatReply reply;
         if (phase != Phase::active || !wire::unpack(reader, reply)) return false;

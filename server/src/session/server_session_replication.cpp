@@ -40,7 +40,7 @@ void ServerSession::Impl::update_visibility()
         for (const auto& visible : observer.visible) {
             if (!std::binary_search(nearest.begin(), nearest.end(), visible)) changes.removed.push_back(visible.first);
         }
-        if (!changes.removed.empty() && !send(observer, wire::Channel::control, wire::pack(changes))) {
+        if (!changes.removed.empty() && !send(observer, wire::Channel::control, pack(changes))) {
             close(observer, Error::transport, false);
             continue;
         }
@@ -51,12 +51,12 @@ void ServerSession::Impl::update_visibility()
             if (std::binary_search(observer.visible.begin(), observer.visible.end(), visible)) continue;
             changes.added.push_back(describe(visible.first, *entities.find(visible.first)));
             if (changes.added.size() == wire::spawns_per_packet) {
-                sent = send(observer, wire::Channel::control, wire::pack(changes));
+                sent = send(observer, wire::Channel::control, pack(changes));
                 changes.added.clear();
                 if (!sent) break;
             }
         }
-        if (sent && !changes.added.empty()) sent = send(observer, wire::Channel::control, wire::pack(changes));
+        if (sent && !changes.added.empty()) sent = send(observer, wire::Channel::control, pack(changes));
         if (sent) {
             observer.visible = nearest;
             observer.visibility_tick = changes.tick;
@@ -104,13 +104,13 @@ void ServerSession::Impl::send_snapshots(ServerClock::time_point now)
         metrics.visible_entities += observer.visible.size();
         if (config.movement_mode == MovementMode::input) {
             send(observer, wire::Channel::state,
-                 wire::pack(wire::InputState{local->world_generation, sequence, observer.processed_input,
+                 pack(wire::InputState{local->world_generation, sequence, observer.processed_input,
                                              local->state}));
         }
         if (observer.visible.empty()) continue;
 
         const auto transmit = [&] {
-            const auto packet = wire::pack(snapshot);
+            const auto packet = pack(snapshot);
             if (!send(observer, wire::Channel::state, packet)) return;
             if (snapshot.delta()) {
                 ++metrics.delta_snapshot_packets;

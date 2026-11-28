@@ -2,6 +2,7 @@
 
 #include <mp/shared/types/input.hpp>
 
+#include <filesystem>
 #include <optional>
 
 #include <string>
@@ -17,6 +18,11 @@ struct ServerConfig {
     std::optional<float> streaming_radius{};
     MovementMode movement_mode = MovementMode::state;
     InputSimulation simulate_input{};
+    // Empty starts an ordinary game session. The configuration and adapter are local operator inputs.
+    std::filesystem::path resource_config{};
+    // Opened and truncated at start.
+    std::filesystem::path log_file{"mp_server.log"};
+    bool trace_packets{};
 };
 
 }

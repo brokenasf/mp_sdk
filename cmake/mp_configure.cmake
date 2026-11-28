@@ -19,4 +19,13 @@ function(mp_stage_release target destination)
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${files} "${output}"
         DEPENDS ${ARGN}
         VERBATIM)
+    if(WIN32 AND VCPKG_APPLOCAL_DEPS AND EXISTS "${Z_VCPKG_EXECUTABLE}")
+        foreach(binary IN LISTS ARGN)
+            add_custom_command(TARGET "${target}" POST_BUILD
+                COMMAND "${Z_VCPKG_EXECUTABLE}" z-applocal
+                    "--target-binary=${output}/$<TARGET_FILE_NAME:${binary}>"
+                    "--installed-bin-dir=${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}$<$<CONFIG:Debug>:/debug>/bin"
+                VERBATIM)
+        endforeach()
+    endif()
 endfunction()

@@ -4,6 +4,7 @@
 #include "../headless_client/endpoint.hpp"
 
 #include <chrono>
+#include <cstdlib>
 #include <iostream>
 #include <thread>
 
@@ -21,12 +22,28 @@ __declspec(dllexport) volatile uint8_t mp_sandbox_patch_fixture = 17;
 
 namespace {
 
+std::filesystem::path resource_cache()
+{
+#ifdef _WIN32
+    const auto size = GetEnvironmentVariableW(L"MP_SANDBOX_RESOURCE_CACHE", nullptr, 0);
+    if (!size) return {};
+    std::wstring value(size, L'\0');
+    const auto length = GetEnvironmentVariableW(L"MP_SANDBOX_RESOURCE_CACHE", value.data(), size);
+    if (!length || length >= size) return {};
+    value.resize(length);
+    return value;
+#else
+    const auto* value = std::getenv("MP_SANDBOX_RESOURCE_CACHE");
+    return value ? std::filesystem::u8path(value) : std::filesystem::path{};
+#endif
+}
+
 int run(const std::filesystem::path& module, const std::string& address, uint16_t port,
         const std::string& nickname, const std::function<bool()>& ready)
 {
     using Clock = std::chrono::steady_clock;
     using namespace std::chrono_literals;
-    bool joined{}, failed{}, finished{};
+    bool joined{}, failed{}, finished{}, resources_ready{};
     mp::ClientCallbacks callbacks;
     callbacks.connected = [&](const mp::SessionInfo& session) {
         joined = true;
@@ -38,11 +55,29 @@ int run(const std::filesystem::path& module, const std::string& address, uint16_
         std::cerr << mp::error_message(error) << '\n';
     };
     callbacks.disconnected = [&] { finished = true; };
+    auto cache = resource_cache();
+    const bool resources = !cache.empty();
+    if (resources) {
+        callbacks.chat = [](const mp::ChatMessage& message) {
+            std::cout << message.sender.nickname << ": " << message.text << std::endl;
+        };
+    }
 
     mp::AdapterClient adapter(std::move(callbacks));
     if (adapter.load(std::filesystem::absolute(module)) != MP_OK) {
         std::cerr << adapter.diagnostic() << '\n';
         return 3;
+    }
+    if (resources) {
+        mp::ClientResourceOptions options;
+        options.cache_root = std::move(cache);
+        options.capabilities = {"keys"};
+        options.diagnostic = [](std::string_view detail) { std::cerr << detail << '\n'; };
+        options.ready = [&] {
+            resources_ready = true;
+            std::cout << "resources ready" << std::endl;
+        };
+        if (!adapter.configure_resources(std::move(options))) return 3;
     }
 #ifdef _WIN32
     if (mp_sandbox_patch_fixture != 23) return 3;
@@ -76,7 +111,7 @@ int run(const std::filesystem::path& module, const std::string& address, uint16_
 #ifdef _WIN32
     if (mp_sandbox_patch_fixture != 17) return 5;
 #endif
-    return joined && !failed ? 0 : 4;
+    return joined && !failed && (!resources || resources_ready) ? 0 : 4;
 }
 
 

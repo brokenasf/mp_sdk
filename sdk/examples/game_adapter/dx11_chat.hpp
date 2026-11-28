@@ -3,8 +3,11 @@
 #include <mp/client/imgui_chat.hpp>
 #include <mp/runtime/overlay.h>
 
+#include "windows_key.hpp"
+
 #include <d3d11.h>
 #include <wrl/client.h>
+#include <utility>
 
 class SandboxChat {
 public:
@@ -49,6 +52,9 @@ public:
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
             TranslateMessage(&message);
             DispatchMessageW(&message);
+            if (const auto key = std::exchange(key_down_, {}); key.first) {
+                adapter_.dispatch_key(sandbox::key_name(key.first, key.second));
+            }
         }
         if (closed_) return false;
         if (!IsIconic(window_)) {
@@ -80,6 +86,9 @@ private:
             }
             if (self->chat_.message(self->adapter_, message, wparam, lparam) ||
                 mp_imgui_message(window, message, wparam, lparam)) return 0;
+            if ((message == WM_KEYDOWN || message == WM_SYSKEYDOWN) &&
+                !(lparam & (LPARAM{1} << 30)) && !self->chat_.capturing(self->adapter_) &&
+                self->adapter_.resources_ready()) self->key_down_ = {wparam, lparam};
         }
         return DefWindowProcW(window, message, wparam, lparam);
     }
@@ -88,6 +97,7 @@ private:
     mp::ImGuiChat chat_;
     Microsoft::WRL::ComPtr<IDXGISwapChain> swap_;
     HWND window_{};
+    std::pair<WPARAM, LPARAM> key_down_{};
     bool ready_{};
     bool closed_{};
 };

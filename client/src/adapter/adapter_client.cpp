@@ -2,21 +2,12 @@
 #include <mp/client/adapter_client.hpp>
 #include <mp/shared/types/ipv4.hpp>
 
+#include "platform/dynamic_library.hpp"
+
 #include <algorithm>
 #include <array>
-#include <cstring>
 #include <set>
 #include <utility>
-
-#ifdef _WIN32
-#  define WIN32_LEAN_AND_MEAN
-#  ifndef NOMINMAX
-#    define NOMINMAX
-#  endif
-#  include <windows.h>
-#else
-#  include <dlfcn.h>
-#endif
 
 namespace mp {
 namespace {
@@ -69,12 +60,9 @@ bool valid_table(const mp_adapter_v1& api)
 struct AdapterClient::Impl {
     ClientCallbacks callbacks;
     PacketRegistry packets;
+    ClientResourceOptions resource_options;
     std::unique_ptr<ClientSession> session;
-#ifdef _WIN32
-    HMODULE module{};
-#else
-    void* module{};
-#endif
+    DynamicLibrary module;
     const mp_adapter_v1* api{};
     void* context{};
     std::set<EntityId> remote;
@@ -88,14 +76,7 @@ struct AdapterClient::Impl {
 
     void unload()
     {
-        if (module) {
-#ifdef _WIN32
-            FreeLibrary(module);
-#else
-            dlclose(module);
-#endif
-        }
-        module = {};
+        module.reset();
         api = nullptr;
     }
 
@@ -173,6 +154,7 @@ struct AdapterClient::Impl {
             };
         }
         session = std::make_unique<ClientSession>(std::move(client), packets, std::move(entities));
+        session->configure_resources(resource_options);
     }
 };
 
@@ -186,7 +168,45 @@ AdapterClient::AdapterClient(ClientCallbacks callbacks, PacketRegistry packets)
 AdapterClient::~AdapterClient()
 {
     // On an unhandled cleanup failure the loader reference must outlive detours.
-    shutdown();
+    if (shutdown() != MP_OK) impl_->module.retain_until_process_exit();
+}
+
+bool AdapterClient::configure_log(const std::filesystem::path& path, bool trace_packets)
+{
+    return impl_->session && impl_->session->configure_log(path, trace_packets);
+}
+
+bool AdapterClient::configure_resources(ClientResourceOptions options)
+{
+    auto& host = *impl_;
+    if (host.session && !host.session->configure_resources(options)) return false;
+    host.resource_options = std::move(options);
+    return true;
+}
+
+bool AdapterClient::resources_ready() const noexcept
+{
+    return impl_->session && impl_->session->resources_ready();
+}
+
+std::uint64_t AdapterClient::resource_bytes_received() const noexcept
+{
+    return impl_->session ? impl_->session->resource_bytes_received() : 0;
+}
+
+std::optional<std::string_view> AdapterClient::resource_file(std::string_view resource, std::string_view path) const
+{
+    return impl_->session ? impl_->session->resource_file(resource, path) : std::nullopt;
+}
+
+bool AdapterClient::dispatch_key(std::string_view key)
+{
+    return impl_->session && impl_->session->dispatch_key(key);
+}
+
+bool AdapterClient::notify_death(EntityId entity)
+{
+    return impl_->session && impl_->session->notify_death(entity);
 }
 
 mp_result AdapterClient::load(const std::filesystem::path& path)
@@ -198,26 +218,8 @@ mp_result AdapterClient::load(const std::filesystem::path& path)
         host.error = "Adapter path must be absolute";
         return MP_INVALID_ARGUMENT;
     }
-#ifdef _WIN32
-    host.module = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
-                                                         LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-    if (!host.module) {
-        host.error = "LoadLibraryExW error " + std::to_string(GetLastError());
-        return MP_RUNTIME_ERROR;
-    }
-    const auto symbol = GetProcAddress(host.module, "mp_adapter_query");
-    mp_adapter_query_fn query{};
-    static_assert(sizeof(query) == sizeof(symbol));
-    if (symbol) std::memcpy(&query, &symbol, sizeof(query));
-#else
-    host.module = dlopen(path.c_str(), RTLD_LOCAL | RTLD_NOW);
-    if (!host.module) {
-        const auto* detail = dlerror();
-        host.error = detail ? detail : "dlopen failed";
-        return MP_RUNTIME_ERROR;
-    }
-    const auto query = reinterpret_cast<mp_adapter_query_fn>(dlsym(host.module, "mp_adapter_query"));
-#endif
+    if (!host.module.open(path, host.error)) return MP_RUNTIME_ERROR;
+    const auto query = host.module.function<mp_adapter_query_fn>("mp_adapter_query");
     if (!query) {
         host.error = "Missing mp_adapter_query export";
         host.unload();

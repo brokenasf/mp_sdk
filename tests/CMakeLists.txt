@@ -1,10 +1,29 @@
 find_package(Threads REQUIRED)
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(NOT Python3_Interpreter_FOUND)
+    set(Python3_EXECUTABLE python3)
+endif()
+
+add_test(NAME sdk_resources_smoke COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources_smoke.py"
+    --server "$<TARGET_FILE:server_dedicated>"
+    --sandbox "$<TARGET_FILE:mp_sandbox_server>"
+    --client "$<TARGET_FILE:mp_headless>"
+    --adapter "$<TARGET_FILE:mp_sandbox_server_adapter>")
+set_tests_properties(sdk_resources_smoke PROPERTIES TIMEOUT 120)
 
 add_executable(mp_protocol_tests protocol.cpp)
 mp_configure(mp_protocol_tests)
 target_include_directories(mp_protocol_tests PRIVATE "${PROJECT_SOURCE_DIR}/core/src")
 target_link_libraries(mp_protocol_tests PRIVATE mp::client mp::server)
 add_test(NAME sdk_protocol COMMAND mp_protocol_tests)
+
+add_executable(mp_scripting_tests scripting.cpp)
+mp_configure(mp_scripting_tests)
+target_include_directories(mp_scripting_tests PRIVATE "${PROJECT_SOURCE_DIR}/core/src" "${PROJECT_SOURCE_DIR}/server/src")
+target_link_libraries(mp_scripting_tests PRIVATE mp::server)
+add_test(NAME sdk_scripting COMMAND mp_scripting_tests "$<TARGET_FILE:mp_sandbox_server_adapter>")
+set_tests_properties(sdk_scripting PROPERTIES TIMEOUT 15)
 
 add_executable(mp_loopback_tests loopback.cpp)
 mp_configure(mp_loopback_tests)

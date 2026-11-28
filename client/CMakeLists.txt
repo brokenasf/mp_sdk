@@ -1,5 +1,6 @@
 add_library(mp_client STATIC
     src/adapter/adapter_client.cpp
+    src/resources/client_resources.cpp
     src/session/client_session.cpp
     src/session/client_session_impl.cpp)
 if(WIN32)
@@ -10,7 +11,7 @@ mp_configure(mp_client)
 target_include_directories(mp_client
     PUBLIC "$<BUILD_INTERFACE:${mp_sdk_include}>" $<INSTALL_INTERFACE:include>
     PRIVATE src "${PROJECT_SOURCE_DIR}/core/src")
-target_link_libraries(mp_client PUBLIC mp::shared PRIVATE ${CMAKE_DL_LIBS})
+target_link_libraries(mp_client PUBLIC mp::shared)
 set_target_properties(mp_client PROPERTIES EXPORT_NAME client)
 
 install(TARGETS mp_client EXPORT mp_sdk_targets ARCHIVE DESTINATION lib)

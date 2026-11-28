@@ -7,6 +7,7 @@
 #include "protocol/messages/rejection.hpp"
 #include "protocol/messages/welcome.hpp"
 #include "protocol/validation.hpp"
+#include "protocol/packet_trace.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -26,24 +27,45 @@ std::size_t index(Error error) { return static_cast<std::size_t>(error); }
 ServerSession::Impl::Impl(ServerConfig config, std::unique_ptr<ServerRules> rules,
                           PacketRegistry packets, ServerCallbacks callbacks)
     : config(std::move(config)), rules(rules ? std::move(rules) : std::make_unique<ServerRules>()),
-      packets(std::move(packets)), callbacks(std::move(callbacks)) {}
+      packets(std::move(packets)), callbacks(std::move(callbacks)),
+      resources(this->config.resource_config, {
+          [this](PlayerId id, const PacketWriter& packet) {
+              if (auto* player = find(id)) {
+                  switch (transmit(*player, wire::Channel::resources, packet)) {
+                  case EnetTransport::Send::sent: return ServerResources::Delivery::sent;
+                  case EnetTransport::Send::queue_full: return ServerResources::Delivery::backpressure;
+                  case EnetTransport::Send::failed: break;
+                  }
+              }
+              return ServerResources::Delivery::failed;
+          },
+          [this](PlayerId id) {
+              if (const auto* player = find(id)) script_event("playerReady", player->entity);
+              if (scripts) scripts->flush_events();
+              check_script_health();
+          },
+          [this](PlayerId id) {
+              if (auto* player = find(id)) close(*player, Error::transport, false);
+          }
+      }, this->config.trace_packets) {}
 
-bool ServerSession::Impl::send(ServerPlayer& player, wire::Channel channel, const PacketWriter& packet)
+EnetTransport::Send ServerSession::Impl::transmit(ServerPlayer& player, wire::Channel channel,
+                                                 const PacketWriter& packet)
 {
-    switch (transport.send(player.peer, channel, packet)) {
-    case EnetTransport::Send::sent: {
+    const auto result = transport.send(player.peer, channel, packet);
+    if (result == EnetTransport::Send::sent) {
         auto& counters = metrics.channels[index(channel)];
         ++counters.sent_packets;
         counters.sent_bytes += packet.bytes().size();
-        return true;
     }
-    case EnetTransport::Send::queue_full:
-        close(player, Error::slow_peer, false);
-        return false;
-    case EnetTransport::Send::failed:
-        return false;
-    }
-    return false;
+    return result;
+}
+
+bool ServerSession::Impl::send(ServerPlayer& player, wire::Channel channel, const PacketWriter& packet)
+{
+    const auto result = transmit(player, channel, packet);
+    if (result == EnetTransport::Send::queue_full) close(player, Error::slow_peer, false);
+    return result == EnetTransport::Send::sent;
 }
 
 void ServerSession::Impl::track_udp()
@@ -55,9 +77,13 @@ void ServerSession::Impl::track_udp()
 
 void ServerSession::Impl::retire(const ServerPlayer& player)
 {
-    if (!players.erase(player.info.id)) return;
-    entities.erase_owned(player.info.id);
+    if (!players.count(player.info.id)) return;
+    script_event("playerQuit", player.entity);
+    erase_owned(player.info.id);
+    resources.forget(player.info.id);
+    players.erase(player.info.id);
     metrics.active_players = players.size();
+    log.write("server", "Player disconnected", std::to_string(player.info.id));
     if (callbacks.disconnected) callbacks.disconnected(player.info);
 }
 
@@ -73,9 +99,10 @@ void ServerSession::Impl::close(ServerPlayer& player, Error error, bool send_rea
 {
     if (player.closing) return;
     player.closing = true;
+    log.write("server", "Closing peer", error_message(error));
     ++metrics.rejections[index(error)];
     if (send_reason) {
-        send(player, wire::Channel::control, wire::pack(wire::Rejection{error}));
+        send(player, wire::Channel::control, pack(wire::Rejection{error}));
     }
     transport.disconnect(player.peer, static_cast<std::uint32_t>(error), send_reason);
     retire(player);
@@ -83,8 +110,9 @@ void ServerSession::Impl::close(ServerPlayer& player, Error error, bool send_rea
 
 void ServerSession::Impl::reject(ServerPlayer& player, Error error)
 {
+    log.write("server", "Rejected request", error_message(error));
     ++metrics.rejections[index(error)];
-    send(player, wire::Channel::control, wire::pack(wire::Rejection{error}));
+    send(player, wire::Channel::control, pack(wire::Rejection{error}));
 }
 
 void ServerSession::Impl::invalid(ServerPlayer& player)
@@ -105,6 +133,10 @@ void ServerSession::Impl::join(ServerPlayer& player, PacketReader& reader)
         close(player, Error::incompatible_protocol, true);
         return;
     }
+    if (resources.configured() && (!player.resource_capable || !resources.admitting())) {
+        close(player, Error::denied, true);
+        return;
+    }
     if (players.size() >= config.capacity) {
         close(player, Error::server_full, true);
         return;
@@ -114,7 +146,7 @@ void ServerSession::Impl::join(ServerPlayer& player, PacketReader& reader)
         return;
     }
 
-    while (!next_player || players.count(next_player)) ++next_player;
+    while (!next_player || next_player == server_message_sender || players.count(next_player)) ++next_player;
     const auto id = next_player++;
     Entity entity{0, 0, EntityKind::player, {}, {id, std::move(message.nickname)}};
     entity.id = entities.create(entity.world, entity.kind, entity.state, id);
@@ -122,7 +154,7 @@ void ServerSession::Impl::join(ServerPlayer& player, PacketReader& reader)
         close(player, Error::server_full, true);
         return;
     }
-    if (!send(player, wire::Channel::control, wire::pack(wire::Welcome{{id, config.capacity}, {0, entity},
+    if (!send(player, wire::Channel::control, pack(wire::Welcome{{id, config.capacity}, {0, entity},
                                                            config.movement_mode, static_cast<std::uint8_t>(config.snapshots_per_second)}))) {
         entities.erase(entity.id);
         close(player, Error::transport, false);
@@ -133,7 +165,12 @@ void ServerSession::Impl::join(ServerPlayer& player, PacketReader& reader)
     player.entity = entity.id;
     player.visible.reserve(max_visible_entities);
     players.emplace(id, player.peer);
+    log.write("server", "Player admitted", std::to_string(id));
     metrics.active_players = players.size();
+    script_event("entityCreated", player.entity);
+    script_event("playerJoin", player.entity);
+    if (resources.admitting()) player.initial_world_events = scripts ? scripts->event_fence() : 0;
+    resources.join(id, ServerClock::now());
     if (callbacks.connected) callbacks.connected(player.info);
 }
 
@@ -198,6 +235,7 @@ void ServerSession::Impl::chat(ServerPlayer& player, PacketReader& reader, Serve
 {
     wire::ChatRequest request;
     std::optional<Error> error;
+    bool command = false;
     if (!wire::unpack(reader, request)) {
         if (!request.request) {
             reject(player, Error::invalid_packet);
@@ -208,13 +246,21 @@ void ServerSession::Impl::chat(ServerPlayer& player, PacketReader& reader, Serve
         while (!chat_times.empty() && now - chat_times.front() >= 1s) chat_times.pop_front();
         if (now < player.next_chat || chat_times.size() >= chats_per_second) error = Error::rate_limited;
         else if (!rules->allow_chat(player.info, request.text)) error = Error::denied;
+        else if (resources.configured() && request.text.front() == '/') {
+            command = true;
+            player.next_chat = now + 1s;
+            chat_times.push_back(now);
+            if (!resources.ready(player.info.id) || !scripts ||
+                scripts->command(std::string_view(request.text).substr(1), player.info.id) != script::CommandResult::ok)
+                error = Error::denied;
+        }
     }
 
     if (error) ++metrics.rejections[index(*error)];
-    if (!send(player, wire::Channel::chat, wire::pack(wire::ChatReply{{request.request, error}})) || error) return;
+    if (!send(player, wire::Channel::chat, pack(wire::ChatReply{{request.request, error}})) || error || command) return;
     player.next_chat = now + 1s;
     chat_times.push_back(now);
-    const auto message = wire::pack(wire::Chat{{player.info, std::move(request.text)}});
+    const auto message = pack(wire::Chat{{player.info, std::move(request.text)}});
     for (auto& entry : peers) {
         auto& recipient = entry.second;
         if (recipient.info.id && !recipient.closing) send(recipient, wire::Channel::chat, message);
@@ -233,26 +279,31 @@ void ServerSession::Impl::receive(ServerPlayer& player, const EnetTransport::Eve
         return;
     }
 
-    PacketReader reader(event.bytes.data(), event.size);
+    const auto channel = static_cast<wire::Channel>(event.channel);
+    PacketReader reader(event.bytes.data(), event.size, config.trace_packets);
+    const wire::ReceivedPacketTrace trace{config.trace_packets ? &log : nullptr, channel, event.peer,
+                                          event.bytes.data(), event.size, reader};
     std::uint16_t id;
-    if (!reader.u16(id)) {
+    if (!reader.u16(id, "kind")) {
         invalid(player);
         return;
     }
-    const auto channel = static_cast<wire::Channel>(event.channel);
     const auto kind = static_cast<wire::Kind>(id);
     if (!player.info.id) {
         if (channel == wire::Channel::control && kind == wire::Kind::hello) join(player, reader);
         else invalid(player);
+        check_script_health();
         return;
     }
 
-    if (channel == wire::Channel::state && kind == wire::Kind::input_batch &&
+    if (channel == wire::Channel::resources) {
+        receive_resource(player, kind, reader, now);
+    } else if (channel == wire::Channel::state && kind == wire::Kind::input_batch &&
         config.movement_mode == MovementMode::input) {
-        input(player, reader, now);
+        if (!player.resource_capable || resources.ready(player.info.id)) input(player, reader, now);
     } else if (channel == wire::Channel::state && kind == wire::Kind::movement &&
                config.movement_mode == MovementMode::state) {
-        movement(player, reader, now);
+        if (!player.resource_capable || resources.ready(player.info.id)) movement(player, reader, now);
     } else if (channel == wire::Channel::control && kind == wire::Kind::baseline_control) {
         baseline_control(player, reader, now);
     } else if (channel == wire::Channel::chat && kind == wire::Kind::chat_request) {
@@ -261,6 +312,7 @@ void ServerSession::Impl::receive(ServerPlayer& player, const EnetTransport::Eve
                !wire::dispatch_custom(packets, Direction::client_to_server, id, player.info.id, reader)) {
         invalid(player);
     }
+    check_script_health();
 }
 
 void ServerSession::Impl::simulate(ServerClock::time_point now)
@@ -273,7 +325,11 @@ void ServerSession::Impl::simulate(ServerClock::time_point now)
     for (auto& entry : peers) {
         auto& player = entry.second;
         if (player.closing) continue;
-        if (!player.info.id && now >= player.deadline) close(player, Error::timeout, true);
+        if ((!player.info.id && now >= player.deadline) || resources.expired(player.info.id, now)) {
+            close(player, Error::timeout, true);
+            continue;
+        }
+        if (!player.info.id) continue;
         if (config.movement_mode == MovementMode::input) {
             simulate_input(player);
             continue;
@@ -297,11 +353,17 @@ void ServerSession::Impl::simulate(ServerClock::time_point now)
             player.state_at = now;
         }
     }
+
+    if (scripts) scripts->tick(now);
+    check_script_health();
+    resources.pump(now);
+    check_script_health();
     constexpr auto visibility_period = std::chrono::milliseconds(1000 / visibility_hz);
     const auto snapshot_period = std::chrono::milliseconds(1000 / config.snapshots_per_second);
     if (now >= next_visibility) {
         next_visibility += visibility_period * ((now - next_visibility) / visibility_period + 1);
         update_visibility();
+        send_initial_worlds();
     }
     if (now >= next_snapshot) {
         next_snapshot += snapshot_period * ((now - next_snapshot) / snapshot_period + 1);

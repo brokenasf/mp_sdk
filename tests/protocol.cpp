@@ -52,6 +52,9 @@ void protocol()
     const mp::Entity local{9, 0, mp::EntityKind::player, state, {2, "local"}};
     const mp::Entity object{10, 0, mp::EntityKind::object, state, {}};
     roundtrip(Hello{mp::protocol_version, u8"Игрок"});
+    const std::vector<std::uint8_t> v4_hello{1, 0, 4, 0, 1, 0, 'A', 1};
+    CHECK(pack(Hello{mp::protocol_version, "A", true}).bytes() == v4_hello);
+    CHECK(pack(Hello{mp::protocol_version, "A", true}, true).bytes() == v4_hello);
     roundtrip(Welcome{{2, 1000}, {0, local}});
     roundtrip(WorldChanged{1, local});
     roundtrip(Rejection{mp::Error::server_full});

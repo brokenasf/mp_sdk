@@ -8,6 +8,11 @@ add_executable(mp_sandbox_server sandbox/server.cpp)
 mp_configure(mp_sandbox_server)
 target_link_libraries(mp_sandbox_server PRIVATE mp::server Threads::Threads)
 
+add_library(mp_sandbox_server_adapter MODULE sandbox/server_adapter.c)
+target_include_directories(mp_sandbox_server_adapter PRIVATE "${mp_sdk_include}")
+install(TARGETS mp_sandbox_server_adapter LIBRARY DESTINATION examples/sandbox RUNTIME DESTINATION examples/sandbox)
+install(DIRECTORY sandbox/resources DESTINATION examples/sandbox)
+
 add_executable(mp_custom_dedicated custom_packet/dedicated.cpp)
 mp_configure(mp_custom_dedicated)
 target_link_libraries(mp_custom_dedicated PRIVATE mp_dedicated_console)

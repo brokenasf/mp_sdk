@@ -1,8 +1,10 @@
 add_library(mp_server STATIC
+    src/resources/server_resources.cpp
     src/rules/server_rules.cpp
     src/session/server_session.cpp
     src/session/server_session_impl.cpp
-    src/session/server_session_replication.cpp)
+    src/session/server_session_replication.cpp
+    src/session/server_session_scripting.cpp)
 add_library(mp::server ALIAS mp_server)
 mp_configure(mp_server)
 target_include_directories(mp_server

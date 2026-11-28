@@ -10,9 +10,9 @@ from pathlib import Path
 
 
 class Process:
-    def __init__(self, args):
+    def __init__(self, args, stdin, cwd):
         self.child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                      stdin=subprocess.DEVNULL, text=True)
+                                      stdin=stdin, cwd=cwd, encoding="utf-8", errors="replace")
         self.lines = []
         self.pending = queue.Queue()
         self.reader = threading.Thread(target=self.read_output)
@@ -48,8 +48,8 @@ class Process:
 
 
 @contextmanager
-def launch(*args):
-    process = Process(args)
+def launch(*args, stdin=subprocess.DEVNULL, cwd=None):
+    process = Process(args, stdin, cwd)
     failed = True
     try:
         yield process
@@ -60,6 +60,8 @@ def launch(*args):
         process.child.wait()
         process.reader.join()
         process.child.stdout.close()
+        if process.child.stdin is not None:
+            process.child.stdin.close()
         if failed:
             print(f"{' '.join(map(str, args))}\n" + "\n".join(process.lines), flush=True)
 
@@ -73,7 +75,11 @@ def player_id(client):
 
 
 def stop(server):
-    server.child.terminate()
+    if server.child.stdin is not None:
+        server.child.stdin.write("shutdown\n")
+        server.child.stdin.flush()
+    else:
+        server.child.terminate()
     server.wait_success(5)
 
 

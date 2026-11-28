@@ -1,3 +1,4 @@
+#if defined(_WIN32) && defined(MP_GAME_BUILD)
 #include "mp_runtime.h"
 #include "platform/windows/diagnostics/log.hpp"
 #include "platform/windows/module.hpp"
@@ -68,3 +69,111 @@ void MP_CALL mp_log(const char* message)
     }
     ReleaseSRWLockShared(&lock);
 }
+
+#else
+
+#include "log.hpp"
+
+#include <utility>
+
+namespace mp {
+namespace {
+
+constexpr std::size_t max_queued_lines = 1024;
+constexpr std::size_t max_message_bytes = 2048;
+
+}
+
+Log::~Log() { close(); }
+
+bool Log::open(const std::filesystem::path& path)
+{
+    close();
+    std::lock_guard<std::mutex> lock(mutex_);
+    file_.clear();
+    file_.open(path, std::ios::out | std::ios::trunc);
+    if (!file_) return false;
+    closing_ = false;
+    if (mode_ == Mode::background) {
+        try {
+            writer_ = std::thread([this] { drain(); });
+        } catch (...) {
+            file_.close();
+            return false;
+        }
+    }
+    opened_ = true;
+    return true;
+}
+
+void Log::close() noexcept
+{
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!opened_) return;
+        opened_ = false;
+        if (mode_ == Mode::synchronous) {
+            file_.close();
+            return;
+        }
+        closing_ = true;
+    }
+    ready_.notify_one();
+    writer_.join();
+    file_.close();
+}
+
+void Log::write(std::string_view source, std::string_view message, std::string_view detail) noexcept
+{
+    try {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!opened_) return;
+        if (lines_.size() >= max_queued_lines) {
+            ++dropped_;
+            return;
+        }
+        std::string line;
+        const auto append = [&](std::string_view text) {
+            for (char c : text.substr(0, max_message_bytes))
+                line.push_back(static_cast<unsigned char>(c) < ' ' || c == '\x7f' ? ' ' : c);
+        };
+        if (!source.empty()) line.append("[").append(source).append("] ");
+        append(message);
+        if (!detail.empty()) {
+            line.push_back(' ');
+            append(detail);
+        }
+        if (mode_ == Mode::synchronous) {
+            file_ << line << '\n';
+            file_.flush();
+            return;
+        }
+        lines_.push_back(std::move(line));
+    } catch (...) {
+        return;
+    }
+    ready_.notify_one();
+}
+
+void Log::drain()
+{
+    std::deque<std::string> batch;
+    for (;;) {
+        std::size_t dropped;
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            ready_.wait(lock, [this] { return closing_ || !lines_.empty(); });
+            if (closing_ && lines_.empty() && !dropped_) return;
+            lines_.swap(batch);
+            dropped = std::exchange(dropped_, 0);
+        }
+        for (const auto& line : batch) file_ << line << '\n';
+        if (dropped) file_ << "[log] dropped " << dropped << " lines\n";
+        batch.clear();
+        file_.flush();
+    }
+}
+
+}
+
+#endif

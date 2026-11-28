@@ -1,0 +1,14 @@
+{
+  "name": "demo",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "server": ["server/main.lua"],
+  "client": ["client/main.lua"],
+  "dependencies": [],
+  "permissions": ["adapter.sandbox.describe"],
+  "capabilities": {
+    "server": ["sandbox_world"],
+    "client": ["keys"]
+  },
+  "clientFiles": ["assets/message.txt"]
+}

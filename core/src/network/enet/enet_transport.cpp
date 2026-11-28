@@ -1,4 +1,5 @@
 #include "enet_transport.hpp"
+#include "protocol/packet_trace.hpp"
 
 #include <mp/shared/types/ipv4.hpp>
 
@@ -35,31 +36,37 @@ void EnetTransport::DestroyHost::operator()(ENetHost* host) const noexcept
     enet_host_destroy(host);
 }
 
-bool EnetTransport::open(const ENetAddress* address, std::size_t slots)
+bool EnetTransport::open(const ENetAddress* address, std::size_t slots, bool resources)
 {
     static const EnetRuntime runtime;
     if (host_ || !runtime.ready) return false;
     reliable_bytes_.assign(slots, 0);
-    host_.reset(enet_host_create(address, slots, static_cast<std::size_t>(wire::Channel::count), 0, 0));
+    host_.reset(enet_host_create(address, slots, wire::channel_count(resources), 0, 0));
     if (!host_) return false;
     host_->maximumPacketSize = max_packet_bytes;
     host_->maximumWaitingData = 32 * 1024;
     return true;
 }
 
-bool EnetTransport::listen(const std::string& name, std::uint16_t port, std::size_t slots)
+bool EnetTransport::listen(const std::string& name, std::uint16_t port, std::size_t slots, bool resources)
 {
     ENetAddress address;
-    return address_for(name, port, address) && open(&address, slots);
+    return address_for(name, port, address) && open(&address, slots, resources);
 }
 
-PeerId EnetTransport::connect(const std::string& name, std::uint16_t port)
+PeerId EnetTransport::connect(const std::string& name, std::uint16_t port, bool resources)
 {
     ENetAddress address;
-    if (!address_for(name, port, address) || !open(nullptr, 1)) return 0;
-    auto* peer = enet_host_connect(host_.get(), &address, static_cast<std::size_t>(wire::Channel::count), 0);
+    if (!address_for(name, port, address) || !open(nullptr, 1, resources)) return 0;
+    auto* peer = enet_host_connect(host_.get(), &address, wire::channel_count(resources), 0);
     if (!peer) close();
     return peer ? 1 : 0;
+}
+
+bool EnetTransport::supports_resources(PeerId peer) const noexcept
+{
+    return host_ && peer && peer <= host_->peerCount &&
+           host_->peers[peer - 1].channelCount > wire::base_channel_count;
 }
 
 int EnetTransport::poll(Event& event)
@@ -72,6 +79,7 @@ int EnetTransport::poll(Event& event)
     event.channel = native.channelID;
     event.reason = native.data;
     event.size = 0;
+    event.resources = supports_resources(event.peer);
     switch (native.type) {
     case ENET_EVENT_TYPE_CONNECT: event.type = Event::Type::connected; return 1;
     case ENET_EVENT_TYPE_RECEIVE: {
@@ -92,23 +100,32 @@ int EnetTransport::poll(Event& event)
 EnetTransport::Send EnetTransport::send(PeerId id, wire::Channel channel, const PacketWriter& writer)
 {
     const auto& bytes = writer.bytes();
-    if (!host_ || !id || id > reliable_bytes_.size() || !writer.valid() || bytes.empty()) return Send::failed;
+    const auto result = [&](Send status) {
+        wire::trace_packet(packet_log_, "tx", channel, id, bytes.data(), bytes.size(), writer.trace(),
+                           status == Send::sent ? "sent" : status == Send::queue_full ? "queue_full" : "failed",
+                           writer.trace_kind());
+        return status;
+    };
+    if (!host_ || !id || id > reliable_bytes_.size() || !writer.valid() || bytes.empty()) return result(Send::failed);
     auto* peer = &host_->peers[id - 1];
+    if (static_cast<std::size_t>(channel) >= peer->channelCount) return result(Send::failed);
     const bool reliable = channel != wire::Channel::state;
     auto& pending = reliable_bytes_[id - 1];
-    if (reliable && bytes.size() > reliable_limit - pending) return Send::queue_full;
+    // Bulk resources share the reliable budget but must leave room for control and chat.
+    const auto limit = channel == wire::Channel::resources ? reliable_limit / 2 : reliable_limit;
+    if (reliable && (pending >= limit || bytes.size() > limit - pending)) return result(Send::queue_full);
     std::unique_ptr<ENetPacket, decltype(&enet_packet_destroy)> packet(
         enet_packet_create(bytes.data(), bytes.size(), reliable ? ENET_PACKET_FLAG_RELIABLE : 0),
         enet_packet_destroy);
-    if (!packet) return Send::failed;
+    if (!packet) return result(Send::failed);
     if (reliable) {
         pending += bytes.size();
         packet->userData = &pending;
         packet->freeCallback = release_reliable_bytes;
     }
-    if (enet_peer_send(peer, static_cast<std::uint8_t>(channel), packet.get()) != 0) return Send::failed;
+    if (enet_peer_send(peer, static_cast<std::uint8_t>(channel), packet.get()) != 0) return result(Send::failed);
     packet.release();
-    return Send::sent;
+    return result(Send::sent);
 }
 
 void EnetTransport::disconnect(PeerId id, std::uint32_t reason, bool after_sending)

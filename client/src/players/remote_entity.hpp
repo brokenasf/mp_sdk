@@ -5,7 +5,7 @@
 namespace mp {
 
 struct RemoteEntity {
-    PlayerId player;
+    Entity entity;
     EntityInterpolation history;
 };
 

@@ -11,7 +11,8 @@ if(NOT "${CONFIG}" STREQUAL "")
     list(APPEND test_args -C "${CONFIG}")
 endif()
 
-set(consumer_args -G "${GENERATOR}" "-DCMAKE_PREFIX_PATH=${STAGE}")
+set(consumer_args -G "${GENERATOR}" "-DCMAKE_PREFIX_PATH=${STAGE}"
+    "-DMP_TEST_RESOURCES=${STAGE}/examples/sandbox/resources")
 if(NOT "${PLATFORM}" STREQUAL "")
     list(APPEND consumer_args -A "${PLATFORM}")
 endif()

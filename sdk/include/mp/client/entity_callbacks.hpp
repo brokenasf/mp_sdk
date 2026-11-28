@@ -8,7 +8,7 @@ namespace mp {
 
 struct EntityCallbacks {
     // Synchronous on the session owner thread. Arguments are borrowed for the call.
-    // Called for the local entity at admission and after changing worlds.
+    // Called for the local entity at admission, teleport and world change.
     std::function<void(const Entity&)> world_changed;
     std::function<void(const Entity&)> spawned;
     std::function<void(EntityId, const EntityState&)> updated;

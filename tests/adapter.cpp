@@ -6,6 +6,7 @@
 #ifdef _WIN32
 #  include <mp/adapter/windows_launch.hpp>
 #  include <mp/client/imgui_chat.hpp>
+#  include "../sdk/examples/game_adapter/windows_key.hpp"
 #  include <GL/gl.h>
 #endif
 #include <mp/server/server_session.hpp>
@@ -251,6 +252,15 @@ int main(int argc, char** argv)
                                 "127..0.1", "127.0.0.-1", " 127.0.0.1", "127.0.0.1:42"})
         CHECK(!mp::is_ipv4_address(invalid));
 #ifdef _WIN32
+    constexpr LPARAM extended = LPARAM{1} << 24;
+    CHECK(sandbox::key_name('G', 0) == "G");
+    CHECK(sandbox::key_name(VK_SPACE, 0) == "Space");
+    CHECK(sandbox::key_name(VK_NUMPAD1, 0) == "Numpad1");
+    CHECK(sandbox::key_name(VK_END, 0) == "Numpad1");
+    CHECK(sandbox::key_name(VK_END, extended) == "End");
+    CHECK(sandbox::key_name(VK_CONTROL, extended) == "RightControl");
+    CHECK(sandbox::key_name(VK_F24, 0) == "F24");
+    CHECK(sandbox::key_name(VK_MEDIA_PLAY_PAUSE, 0) == "VK_B3");
     const wchar_t* launch[] = {L"game.exe", L"adapter file.dll", L"127.0.0.1", L"12345", L"Player",
                                L"--ready-event", L"Local\\mp-adapter-ready-test"};
     const auto parsed = mp::parse_adapter_launch(7, launch);

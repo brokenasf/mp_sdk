@@ -30,16 +30,75 @@ ClientSession::ClientSession(ClientCallbacks callbacks, PacketRegistry packets, 
 
 ClientSession::~ClientSession() = default;
 
+bool ClientSession::configure_log(const std::filesystem::path& path, bool trace_packets)
+{
+    auto& session = *impl_;
+    if (session.phase != Impl::Phase::idle) return false;
+    if (!path.empty()) session.log_path = path;
+    session.trace_packets = trace_packets;
+    return true;
+}
+
+bool ClientSession::configure_resources(ClientResourceOptions options)
+{
+    auto& session = *impl_;
+    if (session.phase != Impl::Phase::idle) return false;
+    if (options.cache_root.empty()) {
+        session.resources.reset();
+    } else {
+        session.resources = std::make_unique<ClientResources>(std::move(options), session.script_services(),
+            session.log, session.trace_packets,
+            [self = &session](const PacketWriter& packet) {
+                return self->transport.send(self->peer, wire::Channel::resources, packet);
+            });
+    }
+    return true;
+}
+
+bool ClientSession::resources_ready() const noexcept
+{
+    return impl_->resources && impl_->resources->ready();
+}
+
+std::uint64_t ClientSession::resource_bytes_received() const noexcept
+{
+    return impl_->resources ? impl_->resources->bytes_received() : 0;
+}
+
+std::optional<std::string_view> ClientSession::resource_file(std::string_view resource, std::string_view path) const
+{
+    return resources_ready() ? impl_->resources->file(resource, path) : std::nullopt;
+}
+
+bool ClientSession::dispatch_key(std::string_view key)
+{
+    return impl_->resources && impl_->resources->key(key);
+}
+
+bool ClientSession::notify_death(EntityId entity)
+{
+    if (!resources_ready()) return false;
+    const auto snapshot = impl_->script_entity(entity);
+    return snapshot && snapshot->kind == EntityKind::player && impl_->resources->death(*snapshot);
+}
+
 bool ClientSession::connect(const std::string& address, std::uint16_t port, std::string nickname)
 {
     auto& session = *impl_;
     if (session.phase != Impl::Phase::idle) return false;
+    session.log.open(session.log_path);
+    session.log.write("client", "Connecting");
+    session.transport.set_packet_log(session.trace_packets ? &session.log : nullptr);
     if (nickname.empty() || wire::pack(wire::Hello{protocol_version, nickname}).bytes().empty()) {
         session.report(Error::invalid_nickname);
+        session.log.close();
         return false;
     }
-    if (address.empty() || !port || !(session.peer = session.transport.connect(address, port))) {
+    if (address.empty() || !port || (session.resources && !session.resources->begin(address, port)) ||
+        !(session.peer = session.transport.connect(address, port, bool(session.resources)))) {
+        if (session.resources) session.resources->reset();
         session.report(Error::transport);
+        session.log.close();
         return false;
     }
     session.nickname = std::move(nickname);
@@ -88,7 +147,8 @@ void ClientSession::tick()
         switch (event.type) {
         case EnetTransport::Event::Type::connected:
             session.phase = Impl::Phase::awaiting_welcome;
-            if (!session.send(wire::Channel::control, wire::pack(wire::Hello{protocol_version, session.nickname, bool(session.entities.simulate_input)}))) {
+            if (session.resources) session.resources->negotiated(event.resources, now);
+            if (!session.send(wire::Channel::control, session.pack(wire::Hello{protocol_version, session.nickname, bool(session.entities.simulate_input)}))) {
                 session.finish(Error::transport);
                 return;
             }
@@ -118,12 +178,12 @@ void ClientSession::tick()
             const auto count = std::min(session.inputs.size(), wire::inputs_per_packet);
             const wire::InputBatch batch{local.world_generation, session.processed_input + 1,
                                          {session.inputs.begin(), session.inputs.begin() + count}};
-            if (!session.send(wire::Channel::state, wire::pack(batch))) session.report(Error::transport);
+            if (!session.send(wire::Channel::state, session.pack(batch))) session.report(Error::transport);
         }
         if (local.pending_state && now >= session.next_state) {
             session.next_state = now + tick_period;
             if (!session.send(wire::Channel::state,
-                              wire::pack(wire::Movement{++local.sequence, local.world_generation, *local.pending_state}))) {
+                              session.pack(wire::Movement{++local.sequence, local.world_generation, *local.pending_state}))) {
                 session.report(Error::transport);
             }
             local.pending_state.reset();
@@ -133,15 +193,22 @@ void ClientSession::tick()
             const auto predicted = session.predicted;
             session.entities.local_state(predicted, session.processed_input);
         }
-        if (session.entities.updated || session.callbacks.remote_state) {
+        if (session.entities.updated || session.callbacks.remote_state || session.resources) {
             const auto target = session.snapshot_clock.render_tick(now, session.snapshots_per_second);
             for (auto& entity : session.remote) {
                 const auto state = entity.second.history.sample(target);
                 if (!state) continue;
+                entity.second.entity.state = *state;
                 if (session.entities.updated) session.entities.updated(entity.first, *state);
-                if (session.callbacks.remote_state && entity.second.player) {
-                    session.callbacks.remote_state(entity.second.player, wire::to_player_state(*state));
+                if (session.callbacks.remote_state && entity.second.entity.player.id) {
+                    session.callbacks.remote_state(entity.second.entity.player.id, wire::to_player_state(*state));
                 }
+            }
+        }
+        if (session.resources && !session.disconnect_requested) {
+            if (const auto error = session.resources->tick(&session.local_snapshot, now)) {
+                session.finish(*error);
+                return;
             }
         }
     } else if (session.phase != Impl::Phase::active && now >= session.deadline) {
@@ -160,8 +227,10 @@ bool ClientSession::send_state(const PlayerState& state)
 bool ClientSession::send_local_state(const EntityState& state)
 {
     if (impl_->phase != Impl::Phase::active || impl_->mode != MovementMode::state ||
+        (impl_->resources && impl_->resources->supported() && !impl_->resources->ready()) ||
         !wire::valid_state(state, std::numeric_limits<float>::max())) return false;
     impl_->local.pending_state = state;
+    impl_->local_snapshot.state = state;
     return true;
 }
 
@@ -169,6 +238,7 @@ bool ClientSession::send_input(const InputCommand& command)
 {
     auto& session = *impl_;
     if (session.phase != Impl::Phase::active || session.mode != MovementMode::input ||
+        (session.resources && session.resources->supported() && !session.resources->ready()) ||
         command.bytes.size() > max_input_bytes || session.inputs.size() == max_pending_inputs) return false;
     auto next = session.predicted;
     if (!session.entities.simulate_input(session.predicted, command, simulation_step, next) ||
@@ -192,7 +262,7 @@ std::optional<std::uint32_t> ClientSession::submit_chat(std::string_view text)
     if (session.phase != Impl::Phase::active || text.size() > max_chat_bytes) return {};
     const auto next = session.next_chat_request + 1u;
     const auto request = next ? next : 1u;
-    if (!session.send(wire::Channel::chat, wire::pack(wire::ChatRequest{request, std::string(text)}))) return {};
+    if (!session.send(wire::Channel::chat, session.pack(wire::ChatRequest{request, std::string(text)}))) return {};
     session.next_chat_request = request;
     return request;
 }
@@ -200,7 +270,7 @@ std::optional<std::uint32_t> ClientSession::submit_chat(std::string_view text)
 bool ClientSession::send_packet(std::uint16_t id, const std::any& value)
 {
     return impl_->phase == Impl::Phase::active && impl_->send(wire::Channel::control,
-        wire::pack_custom(impl_->packets, Direction::client_to_server, id, value));
+        wire::pack_custom(impl_->packets, Direction::client_to_server, id, value, impl_->trace_packets));
 }
 
 PlayerId ClientSession::player() const noexcept { return impl_->local.id; }

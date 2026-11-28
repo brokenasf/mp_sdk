@@ -1,0 +1,11 @@
+{
+  "name": "alternate",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "server": ["server/main.lua"],
+  "client": [],
+  "dependencies": [{"name": "demo", "version": "1.0.0"}],
+  "permissions": [],
+  "capabilities": {"server": [], "client": []},
+  "clientFiles": []
+}

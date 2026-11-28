@@ -38,16 +38,27 @@ int main(int argc, char** argv)
     config.bind = "127.0.0.1";
     config.port = 0;
     config.capacity = 4;
+    unsigned exit_after = 0;
     for (int i = 1; i < argc; ++i) {
         const std::string_view option = argv[i];
         if (option == "--input") {
             config.movement_mode = mp::MovementMode::input;
             config.simulate_input = sandbox::simulate;
+        } else if (option == "--trace-packets") {
+            config.trace_packets = true;
         } else if (option == "--snapshot-hz" && i + 1 < argc) {
             const std::string_view value = argv[++i];
             const auto result = std::from_chars(value.data(), value.data() + value.size(),
                                                 config.snapshots_per_second);
             if (result.ec != std::errc{} || result.ptr != value.data() + value.size()) return 2;
+        } else if (option == "--resources" && i + 1 < argc) {
+            config.resource_config = argv[++i];
+        } else if (option == "--exit-after-clients" && i + 1 < argc) {
+            const std::string_view value = argv[++i];
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), exit_after);
+            if (parsed.ec != std::errc{} || parsed.ptr != value.end() || !exit_after) return 2;
+        } else if (option == "--log" && i + 1 < argc && *argv[i + 1]) {
+            config.log_file = std::filesystem::u8path(argv[++i]);
         } else {
             return 2;
         }
@@ -56,6 +67,8 @@ int main(int argc, char** argv)
     bool failed = false;
     mp::ServerSession* running = nullptr;
     mp::ServerCallbacks callbacks;
+    unsigned disconnected = 0;
+    callbacks.disconnected = [&](const mp::PlayerInfo&) { ++disconnected; };
     callbacks.connected = [&](const mp::PlayerInfo& player) {
         mp::EntityState marker;
         marker.position[0] = 30;
@@ -68,7 +81,10 @@ int main(int argc, char** argv)
 
     std::signal(SIGINT, stop);
     std::signal(SIGTERM, stop);
-    if (!server.start()) return 1;
+    if (!server.start()) {
+        std::cerr << server.diagnostic() << '\n';
+        return 1;
+    }
 
     mp::EntityState marker;
     marker.position[0] = 42;
@@ -83,7 +99,7 @@ int main(int argc, char** argv)
     mp::EntityId temporary{};
     Clock::time_point remove_at;
     auto next_measurement = Clock::now();
-    while (!stopping && !failed && server.port()) {
+    while (!stopping && !failed && server.port() && (!exit_after || disconnected < exit_after)) {
         server.tick();
         const auto now = Clock::now();
         if (server.metrics().active_players >= 2) {
@@ -117,5 +133,5 @@ int main(int argc, char** argv)
               << " peak_visible=" << metrics.peak_visible_entities << " max_tick_us=" << metrics.max_tick_us
               << " overruns=" << metrics.tick_overruns << " recoveries=" << metrics.baseline_recoveries << std::endl;
     server.stop();
-    return stopping && !failed ? 0 : 1;
+    return !failed && (stopping || (exit_after && disconnected >= exit_after)) ? 0 : 1;
 }
