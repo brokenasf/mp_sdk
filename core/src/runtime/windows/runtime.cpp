@@ -2,6 +2,7 @@
 #include "platform/windows/diagnostics/crash_log.hpp"
 #include "platform/windows/diagnostics/log.hpp"
 #include "hooking/hooking.hpp"
+#include "memory/windows/patch.hpp"
 #include "platform/windows/module.hpp"
 
 namespace {
@@ -30,6 +31,7 @@ mp_result MP_CALL mp_runtime_initialize(const wchar_t* log_directory)
         return MP_RUNTIME_ERROR;
     }
 
+    mp::windows::start_patches();
     state = runtime_state::running;
     mp_log("runtime initialized");
     return MP_OK;
@@ -42,8 +44,9 @@ mp_result MP_CALL mp_runtime_shutdown()
     if (overlay_result != MP_OK) return overlay_result;
 
     state = runtime_state::stopping;
-    if (!mp::windows::stop_hooks() || !mp::windows::stop_crash_reporting())
-        return MP_RUNTIME_ERROR;
+    if (!mp::windows::stop_hooks()) return MP_RUNTIME_ERROR;
+    if (!mp::windows::stop_patches()) return MP_PATCH_CLEANUP_ERROR;
+    if (!mp::windows::stop_crash_reporting()) return MP_RUNTIME_ERROR;
 
     mp_log("runtime stopped");
     mp::windows::stop_log();

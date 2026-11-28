@@ -3,50 +3,24 @@ export type Language = "" | "ru" | "en";
 export interface Settings {
 	nickname: string;
 	language: Language;
-	installPath: string;
+	executables: Record<string, string>;
+	address: string;
+	port: number;
 }
 
-export type InstallPackage = "game" | "multiplayer" | "launcher";
-
-export interface InstallProgress {
-	package: InstallPackage;
-	stage: "idle" | "verified" | "manifest" | "checking" | "restoring";
-	done: number;
-	total: number;
-}
-
-export type LaunchStage = "idle" | "starting" | "injecting" | "in_game";
-
-export interface LaunchProgress {
-	stage: LaunchStage;
-	serverId: string;
-}
-
-export interface LauncherError {
-	code: string;
-	package?: InstallPackage;
-	detail?: string;
-}
-
-export interface ArizonaServer {
-	id: string;
-	name: string;
-	online: number;
-	capacity: number;
-	password: boolean;
-}
+export type LaunchStage = "idle" | "downloading" | "starting" | "in_game";
 
 export type Incoming =
 	| ({ type: "settings" } & Settings)
 	| { type: "news"; html: string }
-	| { type: "servers"; items: ArizonaServer[] | null }
-	| { type: "server.ping"; serverId: string; latency: number | null }
-	| ({ type: "install.progress" } & InstallProgress)
-	| { type: "launch.stage"; stage: LaunchStage; serverId?: string }
-	| ({ type: "error" } & LauncherError);
+	| { type: "games.loading" }
+	| { type: "games"; items: string[] }
+	| { type: "launch"; stage: LaunchStage }
+	| { type: "error"; code: string };
 
 export type Outgoing =
-	| { type: "ready" | "pickInstallFolder" | "verifyFiles" | "servers.refresh" | "window.drag" | "window.minimize" | "window.close" }
-	| { type: "play" | "servers.ping"; serverId: string }
+	| { type: "ready" | "games.refresh" | "window.drag" | "window.minimize" | "window.close" }
+	| { type: "game.pick"; game: string }
 	| { type: "nickname.set"; nickname: string }
-	| { type: "news.open"; id?: number };
+	| { type: "news.open"; id?: number }
+	| { type: "play"; game: string; address: string; port: number; nickname: string };

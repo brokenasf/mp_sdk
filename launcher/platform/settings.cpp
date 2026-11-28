@@ -13,10 +13,7 @@
 namespace {
 	constexpr wchar_t k_directory_name[] = L"orvex-rp";
 	constexpr wchar_t k_file_name[] = L"launcher.json";
-	constexpr char k_old_multiplayer_manifest_url[] =
-		"https://pub-903941a2d5164629ad9c6b34954fe409.r2.dev/trilogy-mods/manifest.json";
-	constexpr char k_old_launcher_manifest_url[] =
-		"https://pub-903941a2d5164629ad9c6b34954fe409.r2.dev/launcher/manifest.json";
+
 }
 
 std::filesystem::path settings::data_directory()
@@ -60,19 +57,17 @@ settings::values_t settings::load()
 		return found != json.end() && found->is_string() ? found->get<std::string>() : std::string{};
 	};
 
-	const std::filesystem::path install_path = text::to_wide(string_of("installPath"));
-	if (install_path.is_absolute())
-		values.m_install_path = install_path;
-	if (const auto url = string_of("gameManifestUrl"); url.rfind("https://", 0) == 0)
-		values.m_game_manifest_url = url;
-	if (const auto url = string_of("multiplayerManifestUrl");
-		url.rfind("https://", 0) == 0 && url != k_old_multiplayer_manifest_url)
-		values.m_multiplayer_manifest_url = url;
-	if (const auto url = json.find("launcherManifestUrl"); url != json.end() && url->is_string()) {
-		const auto& address = url->get_ref<const std::string&>();
-		if (address.empty() || (address.rfind("https://", 0) == 0 && address != k_old_launcher_manifest_url))
-			values.m_launcher_manifest_url = address;
+	if (const auto games = json.find("executables"); games != json.end() && games->is_object()) {
+		for (auto entry = games->begin(); entry != games->end(); ++entry) {
+			if (!entry.value().is_string()) continue;
+			std::filesystem::path executable = text::to_wide(entry.value().get_ref<const std::string&>());
+			if (executable.is_absolute()) values.m_executables.emplace(entry.key(), std::move(executable));
+		}
 	}
+	if (const auto address = string_of("address"); !address.empty()) values.m_address = address;
+	if (const auto port = json.find("port"); port != json.end() && port->is_number_unsigned() &&
+		port->get<std::uint64_t>() > 0 && port->get<std::uint64_t>() <= 65535)
+		values.m_port = port->get<unsigned>();
 	if (const auto nickname = string_of("nickname"); is_valid_nickname(nickname))
 		values.m_nickname = nickname;
 	if (const auto language = string_of("language"); language == "ru" || language == "en")
@@ -86,11 +81,13 @@ bool settings::save(const values_t& values)
 	if (directory.empty())
 		return false;
 
+	auto executables = nlohmann::json::object();
+	for (const auto& [game, path] : values.m_executables)
+		executables[game] = text::to_utf8(path.native());
 	const nlohmann::json json = {
-		{ "installPath", text::to_utf8(values.m_install_path.wstring()) },
-		{ "gameManifestUrl", values.m_game_manifest_url },
-		{ "multiplayerManifestUrl", values.m_multiplayer_manifest_url },
-		{ "launcherManifestUrl", values.m_launcher_manifest_url },
+		{ "executables", std::move(executables) },
+		{ "address", values.m_address },
+		{ "port", values.m_port },
 		{ "nickname", values.m_nickname },
 		{ "language", values.m_language },
 	};

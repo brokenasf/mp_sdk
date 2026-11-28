@@ -88,6 +88,36 @@ bool test_hooks()
     return true;
 }
 
+volatile unsigned char patch_data = 0x34;
+
+bool test_patches()
+{
+    const auto image = GetModuleHandleW(nullptr);
+    const auto code = const_cast<unsigned char*>(signature_fixture);
+    const auto data = const_cast<unsigned char*>(&patch_data);
+    const unsigned char expected_code[]{0x62, 0xBD};
+    const unsigned char replacement_code[]{0x90, 0x90};
+    const unsigned char expected_data[]{0x34};
+    const unsigned char replacement_data[]{0x55};
+    const unsigned char wrong[]{0};
+    const mp_native_patch valid[]{{code, expected_code, replacement_code, 2},
+                                  {data, expected_data, replacement_data, 1}};
+    const mp_native_patch invalid[]{valid[0], {data, wrong, replacement_data, 1}};
+    const volatile auto* observed = code;
+    MEMORY_BASIC_INFORMATION before{}, after{};
+    REQUIRE(VirtualQuery(code, &before, sizeof(before)));
+    REQUIRE(mp_apply_patch_group(9, image, invalid, 2) == MP_PATCH_MISMATCH);
+    REQUIRE(observed[0] == 0x62 && patch_data == 0x34);
+    REQUIRE(mp_apply_patch_group(9, image, valid, 2) == MP_OK);
+    REQUIRE(observed[0] == 0x90 && observed[1] == 0x90 && patch_data == 0x55);
+    REQUIRE(mp_apply_patch_group(10, image, valid, 2) == MP_INVALID_ARGUMENT);
+    REQUIRE(VirtualQuery(code, &after, sizeof(after)) && after.Protect == before.Protect);
+    REQUIRE(mp_remove_patch_group(9) == MP_OK);
+    REQUIRE(observed[0] == 0x62 && observed[1] == 0xBD && patch_data == 0x34);
+    REQUIRE(mp_apply_patch_group(9, image, valid, 2) == MP_OK);
+    return true;
+}
+
 void raise_first_chance_exception()
 {
     __try {
@@ -212,9 +242,11 @@ bool test_runtime(const std::filesystem::path& directory, bool overlay)
     raise_first_chance_exception();
     REQUIRE(test_signatures());
     REQUIRE(test_hooks());
+    REQUIRE(test_patches());
     if (overlay) REQUIRE(test_imgui());
     REQUIRE(test_sessions());
     REQUIRE(mp_runtime_shutdown() == MP_OK);
+    REQUIRE(patch_data == 0x34);
 
     test_fn volatile call = local_game_function;
     REQUIRE(original == nullptr && call(5) == 24);

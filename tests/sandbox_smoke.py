@@ -18,6 +18,7 @@ def expect_motion(observer, name):
 def main():
     parser = argparse.ArgumentParser(description="Check multiplayer world replication through SDK examples")
     parser.add_argument("build_dir", type=Path)
+    parser.add_argument("--adapter", type=Path)
     parser.add_argument("--input", action="store_true")
     parser.add_argument("--impaired", action="store_true")
     parser.add_argument("--snapshot-hz", type=int, choices=(5, 10, 20), default=10)
@@ -29,7 +30,10 @@ def main():
     with launch(examples / "mp_sandbox_server", *server_options) as server, ExitStack() as stack:
         port = port_for(server)
         durable = server.wait_for(r"durable ([1-9]\d*)")[1]
-        client_args = (examples / "mp_headless", "--sandbox", "127.0.0.1")
+        if args.adapter:
+            client_args = (examples / "game_adapter/mp_adapter_sandbox", args.adapter.resolve(), "127.0.0.1")
+        else:
+            client_args = (examples / "mp_headless", "--sandbox", "127.0.0.1")
         proxies = [stack.enter_context(UdpProfile(port)) for _ in range(2)] if args.impaired else []
         observer_port, driver_port = [proxy.port for proxy in proxies] if proxies else [port, port]
         with launch(*client_args, observer_port, "observer") as observer, \

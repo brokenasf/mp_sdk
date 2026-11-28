@@ -1,1 +1,1 @@
-{"name":"orvex-launcher","version-string":"0.1.0","dependencies":["nlohmann-json","webview2","zlib"]}
+{"name":"orvex-launcher","version-string":"0.1.0","dependencies":["nlohmann-json","webview2"]}

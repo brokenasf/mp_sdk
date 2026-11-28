@@ -46,12 +46,12 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <OutDir>$(ProjectDir)..\x64\$(Configuration)\</OutDir>
     <IntDir>$(ProjectDir)x64\$(Configuration)\obj\</IntDir>
-    <IncludePath>$(ProjectDir);$(ProjectDir)compat\samp;$(IncludePath)</IncludePath>
+    <IncludePath>$(ProjectDir);$(ProjectDir)..\sdk\include;$(IncludePath)</IncludePath>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <OutDir>$(ProjectDir)..\x64\$(Configuration)\</OutDir>
     <IntDir>$(ProjectDir)x64\$(Configuration)\obj\</IntDir>
-    <IncludePath>$(ProjectDir);$(ProjectDir)compat\samp;$(IncludePath)</IncludePath>
+    <IncludePath>$(ProjectDir);$(ProjectDir)..\sdk\include;$(IncludePath)</IncludePath>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
@@ -69,7 +69,7 @@
     <Link>
       <SubSystem>Windows</SubSystem>
       <AdditionalOptions Condition="'$(Configuration)'=='Release'">/PDBALTPATH:%_PDB% %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalDependencies>WebView2LoaderStatic.lib;Winhttp.lib;Bcrypt.lib;Ws2_32.lib;Shell32.lib;Shlwapi.lib;Ole32.lib;Dwmapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>WebView2LoaderStatic.lib;Winhttp.lib;Shell32.lib;Shlwapi.lib;Ole32.lib;Dwmapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <EnableUAC>true</EnableUAC>
     </Link>
   </ItemDefinitionGroup>
@@ -81,9 +81,6 @@
     <ClCompile Include="app\log.cpp" />
     <ClCompile Include="app\main.cpp" />
     <ClCompile Include="platform\settings.cpp" />
-    <ClCompile Include="platform\launcher_update.cpp" />
-    <ClCompile Include="platform\game_install.cpp" />
-    <ClCompile Include="platform\arizona_servers.cpp" />
     <ClCompile Include="app\webview_host.cpp" />
     <ClCompile Include="app\window.cpp" />
   </ItemGroup>
@@ -98,9 +95,6 @@
     <ClInclude Include="app\log.hpp" />
     <ClInclude Include="platform\settings.hpp" />
     <ClInclude Include="platform\download.hpp" />
-    <ClInclude Include="platform\launcher_update.hpp" />
-    <ClInclude Include="platform\game_install.hpp" />
-    <ClInclude Include="platform\arizona_servers.hpp" />
     <ClInclude Include="app\webview_host.hpp" />
     <ClInclude Include="app\window.hpp" />
   </ItemGroup>
@@ -114,9 +108,5 @@
     <Exec Command="npm ci" WorkingDirectory="$(ProjectDir)ui" Condition="!Exists('$(ProjectDir)ui\node_modules')" />
     <Exec Command="npm run build" WorkingDirectory="$(ProjectDir)ui" />
     <Exec Command="node ui/embed.mjs &quot;$(IntDir).&quot;" WorkingDirectory="$(ProjectDir)" />
-  </Target>
-  <Target Name="WriteLauncherUpdateManifest" AfterTargets="Build"
-          Condition="'$(Configuration)' == 'Release' And '$(TargetName)' == 'launcher'">
-    <Exec Command="node write_update_manifest.mjs &quot;$(TargetPath)&quot;" WorkingDirectory="$(ProjectDir)" />
   </Target>
 </Project>

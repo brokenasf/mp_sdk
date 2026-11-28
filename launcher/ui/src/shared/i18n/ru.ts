@@ -1,79 +1,10 @@
-import type { InstallPackage } from "../api/protocol.ts";
-
-export interface Dictionary {
-	loading: string;
-	nickname: string;
-	nicknameHint: string;
-	continue: string;
-	save: string;
-	noGame: string;
-	installPath: string;
-	installHint: string;
-	noInstallPath: string;
-	installStages: Record<"manifest" | "checking" | "restoring", string>;
-	launchStages: Record<"starting" | "injecting" | "in_game", string>;
-	installPackages: Record<InstallPackage, string>;
-	launcherUpdate: { check: string; download: string };
-	verifyFiles: string;
-	filesVerified: string;
-	chooseGame: string;
-	play: string;
-	news: string;
-	newsUnavailable: string;
-	mediaPost: string;
-	openPost: string;
-	guide: string;
-	serverList: string;
-	refreshServers: string;
-	serversUnavailable: string;
-	staleServers: string;
-	serverLocked: string;
-	ping: string;
-	milliseconds: string;
-	gameHint: string;
-	updates: string;
-	general: string;
-	newsSubtitle: string;
-	newsSearch: string;
-	newsEmpty: string;
-	soonTitle: string;
-	soonText: string;
-	nav: Record<"play" | "news" | "mods" | "settings", string>;
-	window: { minimize: string; close: string };
-	errors: Record<string, string>;
-}
-
-export const ru: Dictionary = {
-	loading: "Загрузка…",
+export const ru = {
 	nickname: "Игровой никнейм",
 	nicknameHint: "От 3 до 24 символов. Латинские буквы, цифры и подчёркивание.",
-	continue: "Продолжить",
-	save: "Сохранить",
-	noGame: "Путь к игре не выбран",
-	installPath: "Папка установки игры",
-	installHint: "Выберите папку, в которую лаунчер будет скачивать файлы игры.",
-	noInstallPath: "Папка установки не выбрана",
-	installStages: { manifest: "Получаем список файлов…", checking: "Проверяем файлы…", restoring: "Скачиваем и распаковываем…" },
-	launchStages: { starting: "Запускаем игру…", injecting: "Загружаем мультиплеер…", in_game: "В игре" },
-	installPackages: { game: "Игра", multiplayer: "Мультиплеер", launcher: "Лаунчер" },
-	launcherUpdate: { check: "Проверяем обновление…", download: "Скачиваем обновление…" },
-	verifyFiles: "Проверить файлы",
-	filesVerified: "Файлы проверены",
-	chooseGame: "Выбрать",
-	play: "Играть",
 	news: "Новости",
 	newsUnavailable: "Посты недоступны. Откройте канал в Telegram.",
 	mediaPost: "Медиапубликация",
 	openPost: "Открыть пост",
-	guide: "Как начать",
-	serverList: "Сервера",
-	refreshServers: "Обновить серверы",
-	serversUnavailable: "Список серверов временно недоступен.",
-	staleServers: "Онлайн не обновился. Показаны последние данные.",
-	serverLocked: "Сервер требует пароль. Для входа используйте официальный клиент Arizona RP.",
-	ping: "Задержка до игрового сервера",
-	milliseconds: "мс",
-	gameHint: "Выберите файл SanAndreas.exe в папке Gameface\\Binaries\\Win64.",
 	updates: "Обновления",
 	general: "Общие",
 	newsSubtitle: "Последние публикации из Telegram",
@@ -83,29 +14,32 @@ export const ru: Dictionary = {
 	soonText: "Раздел готовится к открытию",
 	nav: { play: "Играть", news: "Новости", mods: "Модификации", settings: "Настройки" },
 	window: { minimize: "Свернуть", close: "Закрыть" },
+	games: "Игры",
+	noExecutable: "Путь к EXE не выбран",
+	refresh: "Обновить список",
+	pickExecutable: "Выбрать EXE",
+	address: "Адрес сервера",
+	port: "Порт",
+	play: "Играть",
+	loading: "Загружаем список игр…",
+	empty: "Нет доступных игр",
+	launch: { downloading: "Скачиваем адаптер…", starting: "Запускаем игру…", in_game: "В игре" },
 	errors: {
-		launcher_update_failed: "Обновление лаунчера не установилось. Можно продолжить с текущей версией.",
-		bad_nickname: "Недопустимый никнейм.",
+		bad_nickname: "Введите никнейм из 3–24 латинских букв, цифр или подчёркиваний.",
+		select_game: "Выберите игру из списка.",
+		catalog_unavailable: "Каталог игр недоступен.",
+		catalog_invalid: "Каталог игр имеет неверный формат.",
+		bad_endpoint: "Введите IPv4-адрес сервера и порт от 1 до 65535.",
+		no_game: "Выберите исполняемый файл игры.",
 		settings_save: "Не удалось сохранить настройки.",
-		pick_game: "Не удалось выбрать файл игры.",
-		pick_install_folder: "Не удалось выбрать папку установки.",
-		install_manifest_missing: "Манифест обновления не найден.",
-		install_manifest: "Манифест повреждён или имеет неподдерживаемый формат.",
-		install_path_conflict: "Пакеты задают разные файлы для одного пути или пересекаются по пути папки.",
-		install_network: "Ошибка подключения к хранилищу игры. Попробуйте ещё раз.",
-		install_blob_missing: "В хранилище отсутствует файл из манифеста.",
-		install_integrity: "Скачанный файл не прошёл проверку целостности.",
-		install_disk: "Ошибка доступа к папке установки. Проверьте права и свободное место.",
-		wrong_game: "Выберите SanAndreas.exe из GTA San Andreas — The Definitive Edition.",
-		no_server: "Выберите сервер Arizona RP.",
-		server_locked: "Для входа на этот сервер используйте официальный клиент Arizona RP.",
-		client_missing: "В папке установки игры нет orvex-client-samp.dll. Нажмите «Проверить файлы».",
-		no_game: "SanAndreas.exe не найден в папке установки. Нажмите «Проверить файлы».",
-		kill_failed: "Не удалось закрыть запущенную игру.",
-		inject_failed: "Не удалось загрузить мультиплеер. Подробности в launcher.log.",
-		client_unloaded: "Мультиплеер выгрузился. Игра закрыта.",
-		game_exited: "Игра закрылась до подключения к серверу.",
+		adapter_missing: "Файл адаптера отсутствует в каталоге.",
+		download_failed: "Не удалось скачать адаптер.",
+		adapter_incompatible: "Игра не смогла запустить адаптер.",
+		server_connection: "Игра не смогла подключиться к серверу.",
 		create_process: "Не удалось запустить игру.",
-		native_only: "Запуск игры доступен в приложении Windows.",
-	},
+		launch_timeout: "EXE не сообщил о готовности. Проверьте, поддерживает ли он загрузку адаптера.",
+		game_exited: "Игра завершилась с ошибкой.",
+	} as Record<string, string>,
 };
+
+export type Dictionary = typeof ru;

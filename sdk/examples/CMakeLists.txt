@@ -31,3 +31,5 @@ if(BUILD_TESTING AND WIN32)
     add_test(NAME runtime_smoke COMMAND mp_game_smoke)
     add_test(NAME runtime_sdk_smoke COMMAND mp_game_smoke --headless)
 endif()
+
+add_subdirectory(game_adapter)

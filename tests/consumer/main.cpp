@@ -1,8 +1,11 @@
-#include <mp/client/client_session.hpp>
+#include <mp/client/adapter_client.hpp>
 #include <mp/server/server_session.hpp>
 
-int main()
+int main(int argc, char** argv)
 {
+    mp::AdapterClient adapter;
+    if (argc != 2 || adapter.load(std::filesystem::path(argv[1])) != MP_OK ||
+        adapter.shutdown() != MP_OK) return 1;
     mp::ClientSession client({}, {}, mp::EntityCallbacks{});
     mp::ServerConfig config;
     config.bind = "127.0.0.1";

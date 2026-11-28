@@ -36,7 +36,7 @@ export function Sidebar({ page, nickname, onNavigate }: {
 			</nav>
 			<button type="button" aria-haspopup="dialog" onClick={() => onNavigate("settings")}
 				className="flex items-center gap-3 border-t border-line px-5 py-4 text-left hover:bg-row">
-				<span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-raise text-xs font-bold uppercase">
+				<span aria-hidden="true" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-raise text-xs font-bold uppercase">
 					{nickname ? nickname[0] : <Icon name="user" className="h-4 w-4 text-haze" />}
 				</span>
 				<span className="truncate text-[13px] font-semibold" title={nickname || t.nickname}>{nickname || t.nickname}</span>

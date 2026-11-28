@@ -1,32 +1,32 @@
 #include "bridge/bridge.hpp"
 #include "app/log.hpp"
 #include "platform/settings.hpp"
-#include "platform/launcher_update.hpp"
+#include "game/game_launch.hpp"
 #include "app/webview_host.hpp"
 #include "app/window.hpp"
 
+#include <charconv>
 #include <memory>
+#include "platform/wide_text.hpp"
 #include <string_view>
 #include <utility>
 
 #include <objbase.h>
 #include <shellapi.h>
 
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR arguments, int)
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 {
-	if (const auto result = launcher_update::run_helper(arguments))
-		return *result;
-	const bool after_update = launcher_update::finish_restart(arguments);
-
 	int argc = 0;
 	const std::unique_ptr<wchar_t*, decltype(&LocalFree)> argv(
 		CommandLineToArgvW(GetCommandLineW(), &argc), LocalFree);
-	bool dev_mode = false;
-	for (int i = 1; argv && i < argc; ++i) {
-		if (std::wstring_view(argv.get()[i]) == L"-dev") {
-			dev_mode = true;
-			break;
-		}
+	if (argv && argc > 1 && std::wstring_view(argv.get()[1]) == L"--sdk-launch-test") {
+		const bool cancel_staging = argc == 7 && std::wstring_view(argv.get()[6]) == L"--cancel-staging";
+		if (argc != 6 && !cancel_staging) return 2;
+		const auto port_text = text::to_utf8(argv.get()[5]);
+		unsigned port = 0;
+		const auto parsed = std::from_chars(port_text.data(), port_text.data() + port_text.size(), port);
+		if (parsed.ec != std::errc{} || parsed.ptr != port_text.data() + port_text.size()) return 2;
+		return game_launch::run_test(argv.get()[2], argv.get()[3], text::to_utf8(argv.get()[4]), port, cancel_staging);
 	}
 
 	SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -42,7 +42,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR arguments, int)
 		return 0;
 	}
 	launcher_log::open();
-	launcher_log::write("INFO", dev_mode ? "Launcher started in -dev mode." : "Launcher started.");
+	launcher_log::write("INFO", "Launcher started.");
 
 	auto values = settings::load();
 
@@ -53,7 +53,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR arguments, int)
 
 	c_window window;
 	c_webview_host webview;
-	c_bridge bridge(window, webview, std::move(values), after_update, dev_mode);
+	c_bridge bridge(window, webview, std::move(values));
 	if (!window.create(instance)) {
 		CoUninitialize();
 		return 1;
@@ -67,6 +67,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR arguments, int)
 		DispatchMessageW(&message);
 	}
 
+	bridge.finish_launch_on_close();
 	launcher_log::write("INFO", "Launcher closed.");
 	CoUninitialize();
 	// Worker threads (Telegram download) may still post to the window: end the process here.

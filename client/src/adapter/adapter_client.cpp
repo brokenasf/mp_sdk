@@ -1,0 +1,280 @@
+#include <mp/adapter/adapter.h>
+#include <mp/client/adapter_client.hpp>
+#include <mp/shared/types/ipv4.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <set>
+#include <utility>
+
+#ifdef _WIN32
+#  define WIN32_LEAN_AND_MEAN
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#else
+#  include <dlfcn.h>
+#endif
+
+namespace mp {
+namespace {
+
+mp_adapter_state to_adapter(const EntityState& state)
+{
+    mp_adapter_state out{};
+    std::copy(state.position.begin(), state.position.end(), out.position);
+    std::copy(state.rotation.begin(), state.rotation.end(), out.rotation);
+    std::copy(state.velocity.begin(), state.velocity.end(), out.velocity);
+    out.animation = state.animation;
+    return out;
+}
+
+EntityState from_adapter(const mp_adapter_state& state)
+{
+    EntityState out;
+    std::copy_n(state.position, out.position.size(), out.position.begin());
+    std::copy_n(state.rotation, out.rotation.size(), out.rotation.begin());
+    std::copy_n(state.velocity, out.velocity.size(), out.velocity.begin());
+    out.animation = state.animation;
+    return out;
+}
+
+mp_adapter_entity to_adapter(const Entity& entity)
+{
+    return {entity.id, entity.world, entity.kind == EntityKind::player ? MP_ADAPTER_PLAYER : MP_ADAPTER_OBJECT,
+            to_adapter(entity.state), entity.player.id, entity.player.nickname.data(),
+            static_cast<std::uint32_t>(entity.player.nickname.size())};
+}
+
+bool valid_table(const mp_adapter_v1& api)
+{
+    if (api.size < sizeof(api)) return false;
+    const auto caps = api.capabilities;
+    if (!(caps & MP_ADAPTER_STATE) || (caps & ~(MP_ADAPTER_STATE | MP_ADAPTER_INPUT))) return false;
+    if (!api.game_id || !*api.game_id || !api.version || !*api.version ||
+        !api.supported_build_count || !api.supported_builds) return false;
+    for (std::uint32_t i = 0; i < api.supported_build_count; ++i) {
+        if (!api.supported_builds[i] || !*api.supported_builds[i]) return false;
+    }
+    return api.start && api.stop && api.tick && api.world_changed && api.spawned && api.updated &&
+           api.despawned && api.disconnected && (!(caps & MP_ADAPTER_STATE) || api.read_state) &&
+           (!(caps & MP_ADAPTER_INPUT) || (api.read_input && api.simulate_input && api.local_state));
+}
+
+}
+
+struct AdapterClient::Impl {
+    ClientCallbacks callbacks;
+    PacketRegistry packets;
+    std::unique_ptr<ClientSession> session;
+#ifdef _WIN32
+    HMODULE module{};
+#else
+    void* module{};
+#endif
+    const mp_adapter_v1* api{};
+    void* context{};
+    std::set<EntityId> remote;
+    bool admitted{};
+    bool closing{};
+    std::string error;
+
+    void unload()
+    {
+        if (module) {
+#ifdef _WIN32
+            FreeLibrary(module);
+#else
+            dlclose(module);
+#endif
+        }
+        module = {};
+        api = nullptr;
+    }
+
+    void clear_world()
+    {
+        for (const auto id : remote) api->despawned(context, id);
+        remote.clear();
+        if (std::exchange(admitted, false)) api->disconnected(context);
+    }
+
+    void create_session()
+    {
+        auto client = callbacks;
+        client.disconnected = [this] {
+            closing = false;
+            clear_world();
+            if (callbacks.disconnected) callbacks.disconnected();
+        };
+        EntityCallbacks entities;
+        entities.world_changed = [this](const Entity& entity) {
+            admitted = true;
+            const auto local = to_adapter(entity);
+            api->world_changed(context, &local);
+        };
+        entities.spawned = [this](const Entity& entity) {
+            remote.insert(entity.id);
+            const auto copy = to_adapter(entity);
+            api->spawned(context, &copy);
+        };
+        entities.updated = [this](EntityId id, const EntityState& state) {
+            const auto copy = to_adapter(state);
+            api->updated(context, id, &copy);
+        };
+        entities.despawned = [this](EntityId id) {
+            remote.erase(id);
+            api->despawned(context, id);
+        };
+        if (api->capabilities & MP_ADAPTER_INPUT) {
+            entities.simulate_input = [this](const EntityState& previous, const InputCommand& input,
+                                             std::chrono::milliseconds step, EntityState& next) {
+                const auto from = to_adapter(previous);
+                auto to = from;
+                if (api->simulate_input(&from, input.bytes.data(), static_cast<std::uint32_t>(input.bytes.size()),
+                                        static_cast<std::uint32_t>(step.count()), &to) != 1) return false;
+                next = from_adapter(to);
+                return true;
+            };
+            entities.local_state = [this](const EntityState& state, std::uint32_t processed) {
+                const auto copy = to_adapter(state);
+                api->local_state(context, &copy, processed);
+            };
+        }
+        session = std::make_unique<ClientSession>(std::move(client), packets, std::move(entities));
+    }
+};
+
+AdapterClient::AdapterClient(ClientCallbacks callbacks, PacketRegistry packets)
+    : impl_(std::make_unique<Impl>())
+{
+    impl_->callbacks = std::move(callbacks);
+    impl_->packets = std::move(packets);
+}
+
+AdapterClient::~AdapterClient()
+{
+    // On an unhandled cleanup failure the loader reference must outlive detours.
+    shutdown();
+}
+
+mp_result AdapterClient::load(const std::filesystem::path& path)
+{
+    auto& host = *impl_;
+    if (host.module) return MP_BUSY;
+    host.error.clear();
+    if (!path.is_absolute()) {
+        host.error = "Adapter path must be absolute";
+        return MP_INVALID_ARGUMENT;
+    }
+#ifdef _WIN32
+    host.module = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
+                                                         LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    if (!host.module) {
+        host.error = "LoadLibraryExW error " + std::to_string(GetLastError());
+        return MP_RUNTIME_ERROR;
+    }
+    const auto symbol = GetProcAddress(host.module, "mp_adapter_query");
+    mp_adapter_query_fn query{};
+    static_assert(sizeof(query) == sizeof(symbol));
+    if (symbol) std::memcpy(&query, &symbol, sizeof(query));
+#else
+    host.module = dlopen(path.c_str(), RTLD_LOCAL | RTLD_NOW);
+    if (!host.module) {
+        const auto* detail = dlerror();
+        host.error = detail ? detail : "dlopen failed";
+        return MP_RUNTIME_ERROR;
+    }
+    const auto query = reinterpret_cast<mp_adapter_query_fn>(dlsym(host.module, "mp_adapter_query"));
+#endif
+    if (!query) {
+        host.error = "Missing mp_adapter_query export";
+        host.unload();
+        return MP_RUNTIME_ERROR;
+    }
+    const auto queried = query(MP_ADAPTER_ABI_V1, &host.api);
+    if (queried != MP_OK || !host.api || !valid_table(*host.api)) {
+        host.error = "Incompatible adapter ABI or capabilities";
+        host.unload();
+        return queried != MP_OK ? queried : MP_INVALID_ARGUMENT;
+    }
+    const auto started = host.api->start(&host.context);
+    if (started != MP_OK || !host.context) {
+        host.error = "Adapter start failed";
+        const auto cleanup = shutdown();
+        return cleanup != MP_OK ? cleanup : started == MP_OK ? MP_RUNTIME_ERROR : started;
+    }
+    try {
+        host.create_session();
+    } catch (...) {
+        const auto cleanup = shutdown();
+        if (cleanup != MP_OK) return cleanup;
+        host.error = "Cannot create adapter client session";
+        return MP_RUNTIME_ERROR;
+    }
+    return MP_OK;
+}
+
+bool AdapterClient::connect(const std::string& address, std::uint16_t port, std::string nickname)
+{
+    if (!impl_->session) return false;
+    if (!is_ipv4_address(address)) {
+        impl_->error = "An explicit IPv4 address is required";
+        return false;
+    }
+    impl_->error.clear();
+    if (!impl_->session->connect(address, port, std::move(nickname))) return false;
+    impl_->closing = false;
+    return true;
+}
+
+void AdapterClient::tick(std::uint32_t elapsed_ms)
+{
+    auto& host = *impl_;
+    if (!host.session) return;
+    host.session->tick();
+    host.api->tick(host.context, elapsed_ms);
+    if (!host.admitted || host.closing) return;
+    if (host.session->movement_mode() == MovementMode::input) {
+        std::array<std::uint8_t, max_input_bytes> bytes{};
+        std::uint32_t size{};
+        if (host.api->read_input(host.context, bytes.data(), static_cast<std::uint32_t>(bytes.size()), &size) == 1 &&
+            size <= bytes.size()) {
+            host.session->send_input({{bytes.begin(), bytes.begin() + size}});
+        }
+    } else if (host.api->capabilities & MP_ADAPTER_STATE) {
+        mp_adapter_state state{};
+        if (host.api->read_state(host.context, &state) == 1) host.session->send_local_state(from_adapter(state));
+    }
+}
+
+void AdapterClient::disconnect()
+{
+    if (!impl_->session) return;
+    impl_->closing = true;
+    impl_->session->disconnect();
+}
+
+mp_result AdapterClient::shutdown()
+{
+    auto& host = *impl_;
+    host.session.reset();
+    host.clear_world();
+    host.closing = false;
+    if (host.context) {
+        const auto result = host.api->stop(host.context);
+        if (result != MP_OK) {
+            host.error = "Adapter stop failed; module remains loaded";
+            return result;
+        }
+        host.context = nullptr;
+    }
+    host.unload();
+    return MP_OK;
+}
+
+const std::string& AdapterClient::diagnostic() const noexcept { return impl_->error; }
+
+}

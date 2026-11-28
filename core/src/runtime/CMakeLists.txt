@@ -37,6 +37,7 @@ if(WIN32)
         ../hooking/hook_scope.cpp
         ../hooking/hooking.cpp
         ../hooking/hooks/hook_dxgi.cpp
+        ../memory/windows/patch.cpp
         ../memory/windows/signature_resolve.cpp
         ../platform/windows/diagnostics/crash_log.cpp
         ../platform/windows/diagnostics/log.cpp
@@ -55,6 +56,7 @@ if(WIN32)
     install(FILES "${mp_sdk_include}/mp/runtime/lifecycle.h"
         "${mp_sdk_include}/mp/runtime/native_hook.h"
         "${mp_sdk_include}/mp/runtime/overlay.h"
+        "${mp_sdk_include}/mp/runtime/patch.h"
         "${mp_sdk_include}/mp/runtime/signature.h" DESTINATION include/mp/runtime)
     install(FILES "${mp_vendor}/imgui/LICENSE.txt" DESTINATION licenses RENAME imgui.txt)
     install(FILES "${mp_vendor}/minhook/minhook.hpp" DESTINATION licenses)

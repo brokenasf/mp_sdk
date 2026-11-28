@@ -1,5 +1,7 @@
 #include "enet_transport.hpp"
 
+#include <mp/shared/types/ipv4.hpp>
+
 #include <enet/enet.h>
 #include <algorithm>
 
@@ -16,6 +18,7 @@ public:
 bool address_for(const std::string& name, std::uint16_t port, ENetAddress& address)
 {
     address = {ENET_HOST_ANY, port};
+    if (is_ipv4_address(name)) return enet_address_set_host_ip(&address, name.c_str()) == 0;
     return enet_address_set_host(&address, name.c_str()) == 0;
 }
 

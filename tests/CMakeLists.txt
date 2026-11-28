@@ -31,3 +31,26 @@ add_test(NAME sdk_installed_consumer
         "-DDEPENDENCIES=${VCPKG_INSTALLED_DIR}"
         "-DCTEST_COMMAND=${CMAKE_CTEST_COMMAND}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/consumer/check_install.cmake")
+
+set(adapter_fixtures "")
+foreach(case RANGE 0 5)
+    add_library(mp_adapter_fixture_${case} MODULE adapter_fixture.c)
+    target_compile_definitions(mp_adapter_fixture_${case} PRIVATE MP_TEST_ADAPTER_CASE=${case})
+    target_include_directories(mp_adapter_fixture_${case} PRIVATE "${mp_sdk_include}")
+    list(APPEND adapter_fixtures "$<TARGET_FILE:mp_adapter_fixture_${case}>")
+endforeach()
+
+add_executable(mp_adapter_tests adapter.cpp)
+mp_configure(mp_adapter_tests)
+target_link_libraries(mp_adapter_tests PRIVATE mp::client mp::server Threads::Threads)
+add_test(NAME sdk_adapter COMMAND mp_adapter_tests ${adapter_fixtures} "$<TARGET_FILE:mp_sandbox_adapter>")
+set_tests_properties(sdk_adapter PROPERTIES TIMEOUT 30)
+
+if(WIN32)
+    add_executable(mp_patch_rollback_tests patch_rollback.cpp
+        "${PROJECT_SOURCE_DIR}/core/src/memory/windows/patch.cpp")
+    mp_configure(mp_patch_rollback_tests)
+    target_include_directories(mp_patch_rollback_tests PRIVATE "${mp_sdk_include}" "${PROJECT_SOURCE_DIR}/core/src")
+    target_compile_definitions(mp_patch_rollback_tests PRIVATE MP_GAME_BUILD MP_PATCH_TESTING WIN32_LEAN_AND_MEAN NOMINMAX)
+    add_test(NAME sdk_patch_rollback COMMAND mp_patch_rollback_tests)
+endif()

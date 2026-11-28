@@ -1,115 +1,118 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useSettingsStore } from "../../entities/settings/model/useSettingsStore.ts";
-import { PlayButton } from "../../features/play/ui/PlayButton.tsx";
-import { InstallProgress } from "../../features/play/ui/InstallProgress.tsx";
-import { LaunchProgress } from "../../features/play/ui/LaunchProgress.tsx";
-import { launcher } from "../../shared/api/requests.ts";
-import type { InstallProgress as InstallState } from "../../shared/api/protocol.ts";
 import { SoonPage } from "../../pages/soon/ui/SoonPage.tsx";
+import { launcher } from "../../shared/api/requests.ts";
 import { Logo } from "../../shared/brand/logo.ts";
 import { useLang } from "../../shared/i18n/lang.tsx";
 import { Icon } from "../../shared/ui/Icon.tsx";
 import { ModalShell } from "../../shared/ui/ModalShell.tsx";
 import { Sidebar, type Page } from "../../widgets/sidebar/ui/Sidebar.tsx";
 import { TitleBar } from "../../widgets/title-bar/ui/TitleBar.tsx";
-import { GameSetup, NicknameInput } from "./GameSetup.tsx";
+import { NicknameInput, validNickname } from "./GameSetup.tsx";
 import { TelegramNews } from "./TelegramNews.tsx";
-import { refreshServers, ServerPicker } from "./ServerPicker.tsx";
 
-const gameTitle = "GTA San Andreas — The Definitive Edition";
-const selectedServerKey = "orvex.launcher.selectedServer";
+const selectedKey = "orvex.launcher.game";
+const field = "w-full min-w-0 border-0 bg-transparent p-0 text-[13px] font-bold text-cream";
+const smallButton = "shrink-0 rounded-md bg-raise px-3 py-2 text-xs font-bold enabled:hover:bg-pink disabled:opacity-40";
 
-export function LauncherWindow({ install }: { install: InstallState }) {
+export function LauncherWindow() {
 	const { t } = useLang();
+	const { settings, games, loading, launch, error } = useSettingsStore();
 	const [page, setPage] = useState<Page>("play");
 	const [settingsOpen, setSettingsOpen] = useState(false);
-	const [installPromptDismissed, setInstallPromptDismissed] = useState(false);
-	const [selectedId, setSelectedId] = useState(() => localStorage.getItem(selectedServerKey) ?? "");
-	const settings = useSettingsStore((store) => store.settings);
-	const showInstallPrompt = settings !== null && !settings.installPath && !installPromptDismissed && !settingsOpen;
-	const error = useSettingsStore((store) => store.error);
-	const launch = useSettingsStore((store) => store.launch);
-	const installing = install.stage !== "idle" && install.stage !== "verified";
-	const launching = launch.stage !== "idle";
-	const busy = installing || launching;
-	const selectedServer = useSettingsStore((store) => store.servers.find((server) => server.id === selectedId));
-	const selectedServerId = selectedServer?.id;
-	useEffect(() => {
-		if (page !== "play") return;
-		const timer = window.setInterval(() => {
-			if (document.visibilityState === "visible") refreshServers();
-		}, 60_000);
-		return () => window.clearInterval(timer);
-	}, [page]);
-	useEffect(() => {
-		if (selectedServerId) launcher.pingServer(selectedServerId);
-	}, [selectedServerId]);
-	const openSettings = () => setSettingsOpen(true);
-	const closeSettings = () => setSettingsOpen(false);
+	const [savedGame, setSavedGame] = useState(() => localStorage.getItem(selectedKey) ?? "");
+	const [nicknameInput, setNickname] = useState<string>();
+	const [addressInput, setAddress] = useState<string>();
+	const [portInput, setPort] = useState<string>();
+	const game = games.includes(savedGame) ? savedGame : games[0] ?? "";
+	const savedNickname = settings?.nickname ?? "";
+	const nickname = nicknameInput ?? savedNickname;
+	const address = addressInput ?? settings?.address ?? "127.0.0.1";
+	const port = portInput ?? String(settings?.port ?? 27020);
+	const busy = launch !== "idle";
+	const executableFor = (name: string) => settings && Object.prototype.hasOwnProperty.call(settings.executables, name)
+		? settings.executables[name] : "";
+	const selectGame = (name: string) => {
+		localStorage.setItem(selectedKey, name);
+		setSavedGame(name);
+	};
+	const pickExecutable = (name: string) => {
+		selectGame(name);
+		launcher.pickExecutable(name);
+	};
+	const nicknameControl = { nickname, savedNickname, onChange: setNickname, disabled: busy };
 
 	return (
 		<div className="flex h-screen select-none overflow-hidden bg-night font-body text-cream">
 			<TitleBar />
-			<Sidebar page={page} nickname={settings?.nickname ?? ""} onNavigate={(target) => {
-				if (target === "settings") openSettings();
+			<Sidebar page={page} nickname={savedNickname} onNavigate={(target) => {
+				if (target === "settings") setSettingsOpen(true);
 				else setPage(target);
 			}} />
 			{page === "play" ? (
 				<main className="flex min-h-0 min-w-0 flex-1 flex-col bg-panel">
 					<section className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-6 py-7">
-						<div className="flex h-[68px] shrink-0 items-center gap-4 rounded-md bg-gradient-to-r from-wine-900 via-wine-950 to-panel px-5">
+						<header className="flex h-[68px] shrink-0 items-center gap-4 rounded-md bg-gradient-to-r from-wine-900 via-wine-950 to-panel px-5">
 							<Logo variant="mark" className="h-9" />
-							<h1 className="text-[14px] font-extrabold leading-snug">{gameTitle}</h1>
+							<h1 className="flex-1 text-[14px] font-extrabold">{t.games}</h1>
+							<button type="button" className={smallButton} disabled={busy || loading} onClick={launcher.refreshGames}>{t.refresh}</button>
+						</header>
+						{!games.length && <p role="status" className="text-[13px] text-haze">{loading ? t.loading : t.empty}</p>}
+						<div className="grid grid-cols-2 gap-3 min-[960px]:grid-cols-3">
+							{games.map((name) => {
+								const path = executableFor(name);
+								return (
+									<article key={name} className={`min-w-0 rounded-lg border bg-row p-3 ${name === game ? "border-pink/60" : "border-line"}`}>
+										<button type="button" aria-pressed={name === game} disabled={busy} onClick={() => selectGame(name)}
+											className="mb-3 flex w-full items-center gap-2 rounded-md px-1 py-2 text-left text-[13px] font-bold enabled:hover:text-pink">
+											<Icon name="play" className={`h-4 w-4 shrink-0 ${name === game ? "text-pink" : "text-haze"}`} />
+											<span className="truncate" title={name}>{name}</span>
+										</button>
+										<div className="flex min-w-0 flex-wrap items-center gap-2">
+											<span className="min-w-0 flex-1 truncate text-xs text-haze" title={path}>{path || t.noExecutable}</span>
+											<button type="button" className={smallButton} disabled={busy} onClick={() => pickExecutable(name)}
+												aria-label={`${t.pickExecutable} · ${name}`}>{t.pickExecutable}</button>
+										</div>
+									</article>
+								);
+							})}
 						</div>
-						<TelegramNews preview />
 					</section>
-					<div className="shrink-0 border-t border-line bg-panel px-6 py-4">
-						{settings === null ? <p className="text-[13px] text-haze">{t.loading}</p> : (
-							<div className="flex items-center gap-3">
-								{installing ? <InstallProgress {...install} /> : launching ? <LaunchProgress {...launch} /> : <NicknameInput key={settings.nickname} savedNickname={settings.nickname} />}
-								<ServerPicker selectedId={selectedId} onSelect={(id) => {
-									localStorage.setItem(selectedServerKey, id);
-									setSelectedId(id);
-								}} />
-								<div className="w-44 shrink-0">
-									<PlayButton serverId={selectedId} disabled={busy || !settings.nickname || !settings.installPath || !selectedServer || selectedServer.password} />
-								</div>
-							</div>
-						)}
-					</div>
+					<footer className="shrink-0 border-t border-line bg-panel px-6 py-4">
+						{launch !== "idle" && <p role="status" className="mb-2 text-xs font-semibold text-haze">{t.launch[launch]}</p>}
+						<form className="flex items-center gap-3" onSubmit={(event) => {
+							event.preventDefault();
+							if (game && executableFor(game) && validNickname(nickname) && !busy)
+								launcher.play(game, address.trim(), Number(port), nickname);
+						}}>
+							<NicknameInput {...nicknameControl} />
+							<label className="flex h-12 min-w-0 flex-1 flex-col justify-center gap-0.5 rounded-md bg-row px-3">
+								<span className="text-[11px] font-semibold text-haze">{t.address}</span>
+								<input className={field} disabled={busy} required value={address} onChange={(event) => setAddress(event.target.value)} />
+							</label>
+							<label className="flex h-12 w-20 shrink-0 flex-col justify-center gap-0.5 rounded-md bg-row px-3">
+								<span className="text-[11px] font-semibold text-haze">{t.port}</span>
+								<input className={field} type="number" disabled={busy} required min={1} max={65535} value={port}
+									onChange={(event) => setPort(event.target.value)} />
+							</label>
+							<button type="submit" disabled={!game || !executableFor(game) || !validNickname(nickname) || busy}
+								className="h-12 w-36 shrink-0 rounded-md bg-raise text-[13px] font-extrabold uppercase enabled:hover:bg-pink disabled:opacity-40">
+								{t.play}
+							</button>
+						</form>
+					</footer>
 				</main>
 			) : page === "news" ? (
 				<main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-panel px-8 py-7"><TelegramNews /></main>
 			) : <SoonPage title={t.nav[page]} icon={page} />}
-			{(settingsOpen || showInstallPrompt) && (
-				<ModalShell head={<h2 id="launcher-settings-title" className="flex items-center gap-2.5 text-[15px] font-bold">
-					<Icon name={showInstallPrompt ? "folder" : "settings"} className="h-5 w-5 text-pink" />
-					{showInstallPrompt ? t.installPath : t.nav.settings}
-				</h2>} sectionLabel={t.general} onClose={showInstallPrompt ? () => setInstallPromptDismissed(true) : closeSettings}
-					labelId="launcher-settings-title" closeLabel={t.window.close}>
-					<h3 className="mb-2 text-[14px] font-bold">{t.installPath}</h3>
-					<p className="mb-4 text-[13px] text-haze">{t.installHint}</p>
-					<GameSetup path={settings?.installPath ?? ""} disabled={busy} />
-					{settings?.installPath && (
-						<div className="mt-5 flex items-center gap-3">
-							<button type="button" disabled={busy} onClick={launcher.verifyFiles}
-								className="h-12 shrink-0 rounded-md bg-raise px-3 text-[13px] font-bold enabled:hover:bg-pink disabled:opacity-40">
-								{t.verifyFiles}
-							</button>
-							{installing ? <InstallProgress {...install} /> : install.stage === "verified" &&
-								<span role="status" className="text-[13px] text-online">{t.filesVerified}</span>}
-						</div>
-					)}
-				</ModalShell>
-			)}
+			{settingsOpen && <ModalShell head={<h2 id="launcher-settings-title" className="text-[15px] font-bold">{t.nav.settings}</h2>}
+				sectionLabel={t.general} onClose={() => setSettingsOpen(false)} labelId="launcher-settings-title" closeLabel={t.window.close}>
+				<NicknameInput {...nicknameControl} />
+			</ModalShell>}
 			{error && (
-				<div role="alert" className="fixed bottom-5 right-5 z-40 flex max-w-sm items-center gap-3 rounded-lg border border-line bg-row p-4 text-[13px] text-cream">
+				<div role="alert" className="fixed bottom-24 right-5 z-40 flex max-w-sm items-center gap-3 rounded-lg border border-line bg-row p-4 text-[13px] text-cream">
 					<Icon name="alert" className="h-4 w-4 shrink-0 text-pink" />
-					<div className="min-w-0 flex-1">
-						{error.package && <strong className="block">{t.installPackages[error.package]}</strong>}
-						<span>{t.errors[error.code] ?? t.errors.create_process}</span>
-						{error.detail && <span className="block break-all text-haze">{error.detail}</span>}
-					</div>
+					<span>{t.errors[error] ?? t.errors.create_process}</span>
 					<button type="button" aria-label={t.window.close} onClick={() => useSettingsStore.setState({ error: null })}>
 						<Icon name="close" className="h-4 w-4 text-haze" />
 					</button>

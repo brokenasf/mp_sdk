@@ -1,16 +1,14 @@
 #pragma once
+
 #include <filesystem>
+#include <map>
 #include <string>
 
 namespace settings {
 	struct values_t {
-		std::filesystem::path m_install_path;
-		std::string m_game_manifest_url =
-			"https://pub-903941a2d5164629ad9c6b34954fe409.r2.dev/trilogy/manifest.json";
-		std::string m_multiplayer_manifest_url =
-			"https://s3.orvex.download/trilogy-mods/manifest.json";
-		std::string m_launcher_manifest_url =
-			"https://s3.orvex.download/launcher/manifest.json";
+		std::map<std::string, std::filesystem::path> m_executables;
+		std::string m_address = "127.0.0.1";
+		unsigned m_port = 27020;
 		std::string m_nickname;
 		std::string m_language;
 	};

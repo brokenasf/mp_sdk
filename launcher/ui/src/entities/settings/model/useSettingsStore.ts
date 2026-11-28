@@ -1,27 +1,22 @@
 import { create } from "zustand";
-import type { ArizonaServer, InstallProgress, LaunchProgress, LauncherError, Settings } from "../../../shared/api/protocol.ts";
+import type { LaunchStage, Settings } from "../../../shared/api/protocol.ts";
+
 import type { TelegramPost } from "../../../shared/lib/telegram.ts";
 
-interface LauncherStore {
+interface LauncherState {
 	settings: Settings | null;
 	posts: TelegramPost[] | null;
-	error: LauncherError | null;
-	install: InstallProgress | null;
-	launch: LaunchProgress;
-	servers: ArizonaServer[];
-	serversLoading: boolean;
-	serversUnavailable: boolean;
-	pings: Partial<Record<string, number | null>>;
+	games: string[];
+	loading: boolean;
+	launch: LaunchStage;
+	error: string | null;
 }
 
-export const useSettingsStore = create<LauncherStore>(() => ({
+export const useSettingsStore = create<LauncherState>(() => ({
 	settings: null,
 	posts: null,
+	games: [],
+	loading: true,
+	launch: "idle",
 	error: null,
-	install: null,
-	launch: { stage: "idle", serverId: "" },
-	servers: [],
-	serversLoading: true,
-	serversUnavailable: false,
-	pings: {},
 }));
